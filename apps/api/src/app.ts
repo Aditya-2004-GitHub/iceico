@@ -1,0 +1,65 @@
+import express, { type Express } from 'express';
+import cors from 'cors';
+import helmet from 'helmet';
+import { APP_CONSTANTS } from '@whatsapp-saas/shared-config';
+import type { ApiEnv } from './config/env.js';
+import type { AppLogger } from './common/logger/logger.js';
+import { requestIdMiddleware } from './common/middleware/request-id.middleware.js';
+import { createApiRateLimiter } from './common/middleware/rate-limit.middleware.js';
+import { notFoundMiddleware } from './common/middleware/not-found.middleware.js';
+import { createErrorHandlerMiddleware } from './common/middleware/error-handler.middleware.js';
+import { createV1Router, type ReadinessChecker } from './routes/v1.routes.js';
+
+export interface CreateAppOptions {
+  env: ApiEnv;
+  logger: AppLogger;
+  readinessChecker?: ReadinessChecker;
+}
+
+export function createApp({ env, logger, readinessChecker }: CreateAppOptions): Express {
+  const app = express();
+
+  app.disable('x-powered-by');
+  app.use(requestIdMiddleware);
+  app.use((req, res, next) => {
+    const start = Date.now();
+    res.on('finish', () => {
+      logger.info(
+        {
+          requestId: res.locals.requestId,
+          method: req.method,
+          path: req.originalUrl,
+          statusCode: res.statusCode,
+          durationMs: Date.now() - start,
+        },
+        'HTTP request completed',
+      );
+    });
+    next();
+  });
+
+  app.use(helmet());
+  app.use(
+    cors({
+      origin: (origin, callback) => {
+        if (!origin || env.corsOrigins.includes(origin)) {
+          callback(null, true);
+          return;
+        }
+        callback(new Error('Origin not allowed by CORS policy'));
+      },
+      credentials: true,
+    }),
+  );
+
+  app.use(express.json({ limit: env.BODY_LIMIT }));
+  app.use(express.urlencoded({ extended: true, limit: env.BODY_LIMIT }));
+  app.use(createApiRateLimiter(env.RATE_LIMIT_WINDOW_MS, env.RATE_LIMIT_MAX_REQUESTS));
+
+  app.use(APP_CONSTANTS.API_PREFIX, createV1Router(env, readinessChecker));
+
+  app.use(notFoundMiddleware);
+  app.use(createErrorHandlerMiddleware(logger, env.NODE_ENV));
+
+  return app;
+}

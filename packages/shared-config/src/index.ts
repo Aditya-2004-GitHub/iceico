@@ -1,0 +1,11 @@
+export const APP_CONSTANTS = {
+  API_PREFIX: '/api/v1',
+  REQUEST_ID_HEADER: 'x-request-id',
+  DEFAULT_BODY_LIMIT: '1mb',
+  DEFAULT_RATE_LIMIT_WINDOW_MS: 60_000,
+  DEFAULT_RATE_LIMIT_MAX: 100,
+} as const;
+
+export const QUEUE_NAMES = {
+  BOOTSTRAP_HEALTH: 'bootstrap-health',
+} as const;

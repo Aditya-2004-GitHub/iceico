@@ -1,0 +1,191 @@
+openapi: 3.1.0
+info:
+  title: WhatsApp SaaS Platform API
+  version: 1.0.0
+  description: >
+    Foundation OpenAPI 3.1 specification for the multi-tenant WhatsApp Business SaaS Platform.
+    Only implemented Phase 1 endpoints are documented here.
+servers:
+  - url: http://localhost:4000/api/v1
+    description: Local development server
+paths:
+  /:
+    get:
+      summary: API root metadata
+      operationId: getApiRoot
+      responses:
+        '200':
+          description: API is running
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiRootSuccess'
+  /health:
+    get:
+      summary: Liveness health check
+      operationId: getHealth
+      responses:
+        '200':
+          description: API process is alive
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthSuccess'
+  /ready:
+    get:
+      summary: Readiness check for PostgreSQL and Redis
+      operationId: getReadiness
+      responses:
+        '200':
+          description: All required dependencies are reachable
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadinessSuccess'
+        '503':
+          description: One or more required dependencies are unavailable or not configured
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadinessSuccess'
+components:
+  headers:
+    RequestId:
+      description: Correlation ID propagated or generated per request
+      schema:
+        type: string
+  schemas:
+    ApiMeta:
+      type: object
+      required: [requestId]
+      properties:
+        requestId:
+          type: string
+    ErrorResponse:
+      type: object
+      required: [success, error, meta]
+      properties:
+        success:
+          type: boolean
+          const: false
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            details:
+              type: array
+              items:
+                type: object
+                required: [message]
+                properties:
+                  field:
+                    type: string
+                  message:
+                    type: string
+                  code:
+                    type: string
+        meta:
+          $ref: '#/components/schemas/ApiMeta'
+    ApiRootSuccess:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: object
+          required: [name, version, status, documentation]
+          properties:
+            name:
+              type: string
+            version:
+              type: string
+            status:
+              type: string
+              const: running
+            documentation:
+              type: string
+        meta:
+          $ref: '#/components/schemas/ApiMeta'
+    HealthSuccess:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: object
+          required: [status, service, environment, uptimeSeconds, timestamp]
+          properties:
+            status:
+              type: string
+              const: ok
+            service:
+              type: string
+            environment:
+              type: string
+            uptimeSeconds:
+              type: number
+            timestamp:
+              type: string
+              format: date-time
+        meta:
+          $ref: '#/components/schemas/ApiMeta'
+    DependencyStatus:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [up, down, not_configured]
+        latencyMs:
+          type: number
+        message:
+          type: string
+    ReadinessSuccess:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: object
+          required: [status, service, timestamp, dependencies]
+          properties:
+            status:
+              type: string
+              enum: [ready, not_ready]
+            service:
+              type: string
+            timestamp:
+              type: string
+              format: date-time
+            dependencies:
+              type: object
+              required: [postgres, redis]
+              properties:
+                postgres:
+                  $ref: '#/components/schemas/DependencyStatus'
+                redis:
+                  $ref: '#/components/schemas/DependencyStatus'
+        meta:
+          $ref: '#/components/schemas/ApiMeta'

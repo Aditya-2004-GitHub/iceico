@@ -1,0 +1,96 @@
+# Database Design Plan
+
+## 1. PostgreSQL & Prisma Standards
+
+- **Source of Truth**: PostgreSQL is the authoritative system of record; Redis is never used as sole storage for durable business data.
+- **Primary Keys**: UUID (`uuidv7` where standardized for index locality; otherwise `uuidv4`).
+- **Naming & Timestamps**: `snake_case` SQL identifiers; `timestamptz` stored in UTC; `created_at` and `updated_at` on mutable tables; `deleted_at` only where soft deletion is explicitly justified.
+- **Migrations**: Managed via **Prisma ORM (stable line)** with SQL migrations committed to Git. `prisma db push` is strictly forbidden in staging/production.
+- **Transactions & Outbox**: Multi-table state changes and job triggers use database transactions combined with `outbox_events`.
+
+---
+
+## 2. Core Entities (28 Planned Tables)
+
+### 2.1 Identity, Tenancy & RBAC
+
+| Table                | Key Columns                                                                                            | Purpose & Constraints                   |
+| -------------------- | ------------------------------------------------------------------------------------------------------ | --------------------------------------- |
+| `tenants`            | `id`, `name`, `slug` (unique), `status`, `plan_id`, `timezone`                                         | Customer workspace                      |
+| `users`              | `id`, `email` (citext/case-insensitive unique), `password_hash`, `name`, `status`, `email_verified_at` | Global login identity                   |
+| `tenant_memberships` | `id`, `tenant_id`, `user_id`, `role_id`, `status`                                                      | Unique `(tenant_id, user_id)`           |
+| `roles`              | `id`, `tenant_id` (nullable), `name`, `is_system`                                                      | System roles + tenant-custom roles      |
+| `permissions`        | `id`, `key` (unique), `description`                                                                    | Granular permission catalogue           |
+| `role_permissions`   | `role_id`, `permission_id`                                                                             | Composite PK `(role_id, permission_id)` |
+
+### 2.2 Plans & Billing
+
+| Table           | Key Columns                                                                      | Purpose & Constraints                |
+| --------------- | -------------------------------------------------------------------------------- | ------------------------------------ |
+| `plans`         | `id`, `code` (unique), `name`, `limits_json`, `active`                           | SaaS subscription tiers              |
+| `subscriptions` | `id`, `tenant_id`, `plan_id`, `provider`, `status`, `period_start`, `period_end` | Active/historical tenant billing     |
+| `usage_records` | `id`, `tenant_id`, `metric`, `quantity`, `period_start`, `source_ref`            | Metered usage for limits & analytics |
+
+### 2.3 Meta WhatsApp Assets
+
+| Table                        | Key Columns                                                                                                       | Purpose & Constraints                         |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| `whatsapp_business_accounts` | `id`, `tenant_id`, `meta_waba_id`, `display_name`, `status`, `credential_ref`                                     | Connected WABA metadata (encrypted token ref) |
+| `phone_numbers`              | `id`, `tenant_id`, `waba_id`, `meta_phone_number_id` (unique), `display_phone_number`, `quality_rating`, `status` | Phone numbers under a WABA                    |
+| `message_templates`          | `id`, `tenant_id`, `waba_id`, `meta_template_id`, `name`, `language`, `category`, `status`, `components_json`     | Synced/submitted Meta templates               |
+
+### 2.4 Contacts & Consent
+
+| Table                   | Key Columns                                                                                   | Purpose & Constraints                 |
+| ----------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------- |
+| `contacts`              | `id`, `tenant_id`, `phone_e164`, `name`, `attributes_json`, `consent_status`                  | Unique `(tenant_id, phone_e164)`      |
+| `contact_groups`        | `id`, `tenant_id`, `name`, `description`                                                      | Tenant contact segments               |
+| `contact_group_members` | `group_id`, `contact_id`                                                                      | Composite PK `(group_id, contact_id)` |
+| `consent_records`       | `id`, `tenant_id`, `contact_id`, `purpose`, `status`, `source`, `captured_at`, `evidence_ref` | Immutable opt-in/opt-out audit ledger |
+
+### 2.5 Conversations, Messaging & Campaigns
+
+| Table                 | Key Columns                                                                                                                        | Purpose & Constraints               |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
+| `conversations`       | `id`, `tenant_id`, `phone_number_id`, `contact_id`, `status`, `assigned_user_id`, `last_message_at`                                | Shared inbox thread                 |
+| `messages`            | `id`, `tenant_id`, `conversation_id`, `direction`, `type`, `status`, `meta_message_id` (partial unique), `payload_json`, `sent_at` | Inbound & outbound message records  |
+| `message_events`      | `id`, `tenant_id`, `message_id`, `event_type`, `provider_event_id`, `payload_json`, `occurred_at`                                  | Sent/delivered/read/failed timeline |
+| `campaigns`           | `id`, `tenant_id`, `name`, `template_id`, `status`, `scheduled_at`, `created_by`                                                   | Bulk campaign definition            |
+| `campaign_recipients` | `id`, `tenant_id`, `campaign_id`, `contact_id`, `status`, `message_id`, `error_code`                                               | Per-recipient dispatch & status     |
+
+### 2.6 Webhooks, Developer API, Reliability & Audit
+
+| Table                | Key Columns                                                                                                    | Purpose & Constraints                |
+| -------------------- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------ |
+| `webhook_endpoints`  | `id`, `tenant_id`, `url`, `secret_ref`, `events`, `active`                                                     | Customer outbound webhook config     |
+| `webhook_deliveries` | `id`, `tenant_id`, `endpoint_id`, `event_id`, `status`, `attempts`, `next_attempt_at`                          | Outbound delivery & retry state      |
+| `webhook_events`     | `id`, `tenant_id` (nullable), `provider`, `event_key`, `payload_json`, `received_at`, `processed_at`           | Inbound provider event deduplication |
+| `api_keys`           | `id`, `tenant_id`, `name`, `key_prefix`, `key_hash` (unique), `scopes`, `last_used_at`, `revoked_at`           | Hashed developer API keys            |
+| `audit_logs`         | `id`, `tenant_id` (nullable), `actor_user_id`, `action`, `resource_type`, `resource_id`, `ip`, `metadata_json` | Security & admin audit trail         |
+| `idempotency_keys`   | `id`, `tenant_id`, `key`, `request_hash`, `response_ref`, `expires_at`                                         | Unique `(tenant_id, key)`            |
+| `outbox_events`      | `id`, `tenant_id`, `event_type`, `aggregate_id`, `payload_json`, `published_at`                                | Reliable DB-to-BullMQ dispatch       |
+
+---
+
+## 3. Core Relationship Summary
+
+- `tenants` 1──N `tenant_memberships` N──1 `users`
+- `roles` N──N `permissions` (via `role_permissions`)
+- `tenants` 1──N `whatsapp_business_accounts` 1──N `phone_numbers`
+- `tenants` 1──N `contacts` 1──N `consent_records`
+- `tenants` 1──N `conversations` 1──N `messages` 1──N `message_events`
+- `tenants` 1──N `campaigns` 1──N `campaign_recipients`
+- `tenants` 1──N `webhook_endpoints` 1──N `webhook_deliveries`
+- `tenants` 1──N `subscriptions` / `api_keys` / `usage_records` / `audit_logs` / `idempotency_keys` / `outbox_events`
+
+---
+
+## 4. Indexing & Data Lifecycle
+
+- **Hot-Path Indexes**:
+  - `messages(tenant_id, created_at DESC)` and `messages(conversation_id, created_at ASC)`
+  - `conversations(tenant_id, status, last_message_at DESC)`
+  - `contacts(tenant_id, created_at DESC)`
+  - `campaigns(tenant_id, status, scheduled_at)` and `campaign_recipients(tenant_id, campaign_id, status)`
+  - `webhook_events(provider, event_key)` and `webhook_deliveries(status, next_attempt_at)`
+- **Lifecycle & Privacy**: Media binaries live in private S3 storage (only object keys/metadata in PostgreSQL). Retention windows for message bodies, webhook payloads, and exports will be configurable per plan and legal policy.

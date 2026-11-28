@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    name: Lint, Typecheck, Test & Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 26 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check formatting
+        run: npm run format:check
+
+      - name: Run ESLint
+        run: npm run lint
+
+      - name: Build shared packages
+        run: npm run build:packages
+
+      - name: Run TypeScript checks
+        run: npm run typecheck
+
+      - name: Run backend tests
+        run: npm run test:api
+
+      - name: Run worker tests
+        run: npm run test:worker
+
+      - name: Run frontend tests
+        run: npm run test:web
+
+      - name: Build all applications
+        run: npm run build

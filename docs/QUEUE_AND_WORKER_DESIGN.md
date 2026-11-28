@@ -1,0 +1,79 @@
+# Queue & Worker Design (Redis + BullMQ)
+
+## 1. Queue Topology
+
+| Queue Name              | Worker Process          | Purpose                                                                    |
+| ----------------------- | ----------------------- | -------------------------------------------------------------------------- |
+| `outbound-messages`     | `message-worker`        | Dispatch individual WhatsApp messages/media to Meta Cloud API              |
+| `meta-webhook-events`   | `webhook-worker`        | Process inbound Meta messages, status updates, and account/template events |
+| `campaign-dispatch`     | `campaign-worker`       | Expand campaign audience batches and enqueue paced recipient sends         |
+| `scheduled-campaigns`   | `scheduler`             | Trigger campaigns at `scheduled_at` with distributed lock protection       |
+| `media-processing`      | `media-worker`          | Validate, fetch, transform, and store media in private S3 storage          |
+| `customer-webhooks`     | `webhook-worker`        | Deliver HMAC-signed callbacks to tenant endpoints with retries             |
+| `notifications`         | `media-worker` / shared | Send verification, password reset, invite, and alert emails                |
+| `analytics-aggregation` | `scheduler` / analytics | Compute periodic delivery, campaign, and agent rollups                     |
+| `imports-exports`       | `media-worker`          | Process CSV contact imports and data exports                               |
+| `maintenance`           | `scheduler`             | Retention cleanup, stale outbox reconciliation, token health checks        |
+
+---
+
+## 2. WhatsApp Outbound Message Flow
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Client as Dashboard / Developer API
+    participant API as Express Messaging API
+    participant DB as PostgreSQL (Prisma)
+    participant Outbox as Outbox / BullMQ<br/>(outbound-messages)
+    participant Worker as Message Worker
+    participant Meta as Meta Cloud API
+
+    Client->>API: POST /messages (with Idempotency-Key)
+    API->>API: Auth, Tenant Resolve, RBAC, Zod Validation
+    API->>DB: Check consent/opt-out, 24h window/template & idempotency_keys
+    alt Opted-out / Window Closed / Invalid
+        API-->>Client: 422 / 403 Rejected
+    else Valid Request
+        API->>DB: TX: Insert messages (queued) + outbox_events + idempotency_keys
+        API->>Outbox: Publish job to outbound-messages
+        API-->>Client: 202 Accepted (queued)
+        Outbox->>Worker: Consume job (with tenantId & messageId)
+        Worker->>DB: Re-verify tenant status, opt-out & rate/plan limits
+        Worker->>Meta: POST /{phone_number_id}/messages
+        alt Meta 200 Accepted
+            Meta-->>Worker: meta_message_id
+            Worker->>DB: Update message (accepted, meta_message_id)
+        else Transient Error (429 / 5xx / Network)
+            Worker-->>Outbox: Retry with exponential backoff + jitter
+        else Permanent Error (4xx Policy / Invalid Number)
+            Worker->>DB: Mark message failed + error_code
+        end
+    end
+```
+
+---
+
+## 3. Background Job Processing & Reliability Flow
+
+```mermaid
+flowchart LR
+    DBWrite["DB Transaction<br/>(State + outbox_events)"] -->|"Relay / Enqueue"| Queue["BullMQ Queue<br/>(Redis)"]
+    Queue -->|"Consume"| Worker["Worker Process<br/>(Tenant-Scoped + Paced)"]
+    Worker -->|"Success"| Done["Mark Completed +<br/>Update PostgreSQL"]
+    Worker -->|"Transient Failure"| Retry{"Attempts < Max?"}
+    Retry -->|"Yes"| Backoff["Exponential Backoff + Jitter"]
+    Backoff --> Queue
+    Retry -->|"No"| DLQ["Dead-Letter State<br/>(Alert + Admin Replay)"]
+    Reconciler["Scheduler Reconciler"] -->|"Scan unpublished outbox_events"| DBWrite
+```
+
+---
+
+## 4. Reliability, Pacing & Recovery Rules
+
+- **Transactional Outbox**: Critical jobs (outbound sends, campaign starts) write an `outbox_events` row inside the same PostgreSQL transaction as the domain record. If Redis is temporarily unavailable or restarts, a reconciler republishes unpublished outbox rows so no business state is silently lost.
+- **Idempotency**: BullMQ `jobId`s are derived from deterministic keys (e.g., `msg:{messageId}`) and workers check current PostgreSQL state before calling Meta to prevent duplicate sends.
+- **Retries & DLQ**: Transient failures (network timeouts, 5xx, 429 rate limits) retry with bounded exponential backoff and jitter. Permanent failures (invalid recipient, policy rejection) fail fast without retry loops. Exhausted jobs move to a dead-letter state for inspection and authorized replay.
+- **Per-Tenant & Per-Number Pacing**: Concurrency and rate limiters respect tenant plan quotas and Meta account throughput.
+- **Graceful Shutdown**: Workers listen for `SIGTERM`/`SIGINT`, stop accepting new jobs, allow active jobs to finish within a timeout, and close DB/Redis connections cleanly.
