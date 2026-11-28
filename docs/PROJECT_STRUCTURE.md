@@ -28,7 +28,13 @@ whatsapp-saas/
 │   ├── shared-config/        # Base tsconfig & shared app constants
 │   ├── shared-types/         # Framework-agnostic TypeScript DTOs & envelopes
 │   ├── shared-utils/         # Reusable pure utility functions
-│   └── api-contracts/        # Zod schemas & inferred contract types
+│   ├── api-contracts/        # Zod schemas & inferred contract types
+│   └── database/             # Shared Prisma 7 Client (@prisma/adapter-pg) & DatabaseService
+├── prisma/
+│   ├── schema.prisma         # 28-table PostgreSQL schema
+│   ├── migrations/           # Committed Prisma SQL migrations + custom constraints
+│   └── seed.ts               # Idempotent development seed entrypoint
+├── prisma.config.ts          # Prisma 7 CLI & datasource configuration
 ├── infrastructure/
 │   ├── docker/
 │   └── scripts/

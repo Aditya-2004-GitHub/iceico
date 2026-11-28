@@ -25,7 +25,7 @@
 ## 3. Standard Release Sequence
 
 1. **Build & Verify in CI**: GitHub Actions runs lint, TypeScript checks, unit/integration tests, security/dependency scans, and immutable container/static builds.
-2. **Database Migrations**: Run backward-compatible Prisma migrations (`prisma migrate deploy`) **before** rolling out code that depends on new columns. Use expand-and-contract for breaking schema changes.
+2. **Database Migrations**: Run backward-compatible Prisma migrations (`npm run db:migrate:deploy` / `prisma migrate deploy`) **before** rolling out code that depends on new columns. Inspect status with `prisma migrate status`. Use expand-and-contract for breaking schema changes. If a migration fails mid-apply, inspect `_prisma_migrations`, fix the underlying issue, and use `prisma migrate resolve --rolled-back <name>` or `--applied <name>` rather than resetting production data.
 3. **API & Worker Rollout**: Deploy API replicas and BullMQ worker processes with compatible job payload schemas.
 4. **Frontend Rollout**: Deploy Angular static bundle to CDN/static host.
 5. **Smoke Verification**: Verify `/health/live`, `/health/ready`, Meta webhook verification, login, and queue processing.

@@ -9,6 +9,7 @@ build/
 out/
 .angular/
 *.tsbuildinfo
+packages/database/src/generated/
 
 # Environment files (never commit secrets)
 .env

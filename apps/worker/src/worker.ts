@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { Redis } from 'ioredis';
 import type { ConnectionOptions } from 'bullmq';
+import { getSharedDatabaseService, type DatabaseService } from '@whatsapp-saas/database';
 import { parseWorkerEnv } from './config/env.js';
 import { createWorkerLogger } from './logger.js';
 import { registerBootstrapWorker } from './queues/bootstrap.queue.js';
@@ -8,6 +9,14 @@ import { registerBootstrapWorker } from './queues/bootstrap.queue.js';
 async function bootstrap(): Promise<void> {
   const env = parseWorkerEnv();
   const logger = createWorkerLogger(env.LOG_LEVEL);
+
+  const db: DatabaseService | undefined = env.DATABASE_URL
+    ? getSharedDatabaseService({ databaseUrl: env.DATABASE_URL, logger })
+    : undefined;
+
+  if (db) {
+    await db.connect();
+  }
 
   const redis = new Redis(env.REDIS_URL, {
     maxRetriesPerRequest: null,
@@ -45,6 +54,9 @@ async function bootstrap(): Promise<void> {
     try {
       await worker.close();
       await redis.quit();
+      if (db) {
+        await db.disconnect();
+      }
       logger.info('Worker shut down cleanly');
       process.exit(0);
     } catch (err) {

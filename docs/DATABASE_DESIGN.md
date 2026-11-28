@@ -5,7 +5,12 @@
 - **Source of Truth**: PostgreSQL is the authoritative system of record; Redis is never used as sole storage for durable business data.
 - **Primary Keys**: UUID (`uuidv7` where standardized for index locality; otherwise `uuidv4`).
 - **Naming & Timestamps**: `snake_case` SQL identifiers; `timestamptz` stored in UTC; `created_at` and `updated_at` on mutable tables; `deleted_at` only where soft deletion is explicitly justified.
-- **Migrations**: Managed via **Prisma ORM (stable line)** with SQL migrations committed to Git. `prisma db push` is strictly forbidden in staging/production.
+- **Migrations**: Managed via **Prisma ORM `7.10.1`** (`prisma.config.ts` + `@prisma/adapter-pg` + `pg`) with SQL migrations committed to Git (`prisma/migrations/`). `prisma db push` is strictly forbidden in staging/production.
+- **Monetary Values**: Stored as integer minor units (`plans.price_cents Int`), never floating-point numbers.
+- **Custom SQL Constraints (Phase 2)**:
+  - `users_email_lower_key`: Case-insensitive unique index on `LOWER("email")` in `users`.
+  - Check constraints: `plans_price_cents_non_negative`, `usage_records_quantity_non_negative`, `webhook_deliveries_attempts_non_negative`, `subscriptions_period_valid`.
+- **Composite Cross-Tenant Foreign Keys**: Tenant-owned child tables (`phone_numbers`, `message_templates`, `contact_group_members`, `consent_records`, `conversations`, `messages`, `message_events`, `campaigns`, `campaign_recipients`, `webhook_deliveries`) reference composite unique keys `(tenant_id, id)` on parent tables so PostgreSQL physically rejects cross-tenant links.
 - **Transactions & Outbox**: Multi-table state changes and job triggers use database transactions combined with `outbox_events`.
 
 ---

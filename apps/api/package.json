@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@whatsapp-saas/api-contracts": "0.1.0",
+    "@whatsapp-saas/database": "0.1.0",
     "@whatsapp-saas/shared-config": "0.1.0",
     "@whatsapp-saas/shared-types": "0.1.0",
     "@whatsapp-saas/shared-utils": "0.1.0",

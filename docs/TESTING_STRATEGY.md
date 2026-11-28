@@ -2,15 +2,15 @@
 
 ## 1. Test Pyramid & Coverage Layers
 
-| Layer                 | Scope & Tools                                                                                                    | When Run                           |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
-| **Unit Tests**        | Zod schemas, services, RBAC policies, consent rules, error classification, state transitions                     | Every PR / local dev               |
-| **Integration Tests** | PostgreSQL repositories, Prisma migrations, Redis/BullMQ queues, Meta adapter mocks, webhook pipeline            | Every PR (with test containers/DB) |
-| **API Tests**         | Auth flows, tenant scoping, RBAC, cursor pagination, rate limits, `Idempotency-Key`, error envelopes             | Every PR                           |
-| **End-to-End (E2E)**  | Angular UI + API: registration, tenant setup, Meta test onboarding, contact import, template sync, send, inbox   | Staging / pre-release              |
-| **Security Tests**    | Cross-tenant IDOR, invalid HMAC signatures, replay, revoked API keys, SSRF URLs, CSRF, brute force, upload abuse | Every release / Phase 3+           |
-| **Load Tests**        | Concurrent API traffic, burst webhook ingestion, campaign queue throughput, Socket.IO fan-out, DB pool limits    | Pre-pilot (Phase 13)               |
-| **Recovery Tests**    | Redis restart reconciliation, worker crash/restart, duplicate webhooks, PostgreSQL backup restore drill          | Pre-pilot (Phase 13)               |
+| Layer                 | Scope & Tools                                                                                                                       | When Run                                   |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| **Unit Tests**        | Zod schemas, services, RBAC policies, consent rules, error classification, state transitions                                        | Every PR / local dev                       |
+| **Integration Tests** | PostgreSQL repositories, Prisma 7 migrations (`npm run test:db`), composite cross-tenant FKs, seed idempotency, Redis/BullMQ queues | Every PR (with Postgres service container) |
+| **API Tests**         | Auth flows, tenant scoping, RBAC, cursor pagination, rate limits, `Idempotency-Key`, error envelopes                                | Every PR                                   |
+| **End-to-End (E2E)**  | Angular UI + API: registration, tenant setup, Meta test onboarding, contact import, template sync, send, inbox                      | Staging / pre-release                      |
+| **Security Tests**    | Cross-tenant IDOR, invalid HMAC signatures, replay, revoked API keys, SSRF URLs, CSRF, brute force, upload abuse                    | Every release / Phase 3+                   |
+| **Load Tests**        | Concurrent API traffic, burst webhook ingestion, campaign queue throughput, Socket.IO fan-out, DB pool limits                       | Pre-pilot (Phase 13)                       |
+| **Recovery Tests**    | Redis restart reconciliation, worker crash/restart, duplicate webhooks, PostgreSQL backup restore drill                             | Pre-pilot (Phase 13)                       |
 
 ---
 

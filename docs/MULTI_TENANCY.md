@@ -51,7 +51,9 @@ sequenceDiagram
 - **Composite Unique Constraints**: Uniqueness is scoped to the tenant where appropriate—e.g. `contacts(tenant_id, phone_e164)`, `tenant_memberships(tenant_id, user_id)`, `idempotency_keys(tenant_id, key)`.
 - **Cross-Tenant FK Prevention**: Child tables either carry `tenant_id` directly and/or reference composite unique keys `(tenant_id, id)` on parent tables so a database constraint physically blocks linking Tenant A's campaign to Tenant B's contact or template.
 - **Repository Discipline**: Every repository method accepts `tenantId` as an explicit required parameter (derived from `RequestContext`, never from `req.body`).
-- **PostgreSQL Row-Level Security (RLS)**: Evaluated as a **defense-in-depth** layer in Phase 2/3 once connection pooling (e.g., Prisma/PgBouncer transaction-scoped `SET LOCAL app.current_tenant_id`) is proven deterministic and safe. Application-layer scoping remains mandatory even if RLS is enabled.
+- **PostgreSQL Row-Level Security (RLS) Evaluation (Phase 2)**:
+  - RLS is **not enabled** in Phase 2 because authentication/session middleware and transaction-scoped tenant context (`SET LOCAL app.current_tenant_id`) are introduced in Phase 3, and the local/CI database roles currently own the schema (superuser/table owners bypass RLS unless `FORCE ROW LEVEL SECURITY` and a non-owner app role are provisioned).
+  - **Phase 3 Plan**: Create a dedicated non-owner `app_user` PostgreSQL role, enable `FORCE ROW LEVEL SECURITY` on tenant-owned tables, and wrap tenant-scoped repository operations in `prisma.$transaction` with `SET LOCAL app.current_tenant_id = <tenantId>` (and worker jobs setting the same transaction-local variable). Application-layer scoping and composite foreign keys remain mandatory regardless of RLS.
 
 ### 3.2 Background Jobs (BullMQ)
 

@@ -1,11 +1,29 @@
 import 'dotenv/config';
+import { getSharedDatabaseService, type DatabaseService } from '@whatsapp-saas/database';
 import { parseApiEnv } from './config/env.js';
 import { createLogger } from './common/logger/logger.js';
 import { createApp } from './app.js';
 
 const env = parseApiEnv();
 const logger = createLogger(env.LOG_LEVEL, 'api');
-const app = createApp({ env, logger });
+
+const db: DatabaseService | undefined = env.DATABASE_URL
+  ? getSharedDatabaseService({ databaseUrl: env.DATABASE_URL, logger })
+  : undefined;
+
+const app = createApp({
+  env,
+  logger,
+  readinessChecker: db
+    ? {
+        checkPostgres: () => db.checkHealth(),
+        checkRedis: async (url) => {
+          const { checkRedisReadiness } = await import('./infrastructure/redis.js');
+          return checkRedisReadiness(url);
+        },
+      }
+    : undefined,
+});
 
 const server = app.listen(env.API_PORT, () => {
   logger.info(
@@ -28,8 +46,17 @@ function shutdown(signal: string): void {
       logger.error({ err }, 'Error during HTTP server shutdown');
       process.exit(1);
     }
-    logger.info('HTTP server closed cleanly');
-    process.exit(0);
+
+    const closeDb = db ? db.disconnect() : Promise.resolve();
+    closeDb
+      .then(() => {
+        logger.info('HTTP server and database closed cleanly');
+        process.exit(0);
+      })
+      .catch((dbErr) => {
+        logger.error({ err: dbErr }, 'Error during database disconnect');
+        process.exit(1);
+      });
   });
 
   setTimeout(() => {

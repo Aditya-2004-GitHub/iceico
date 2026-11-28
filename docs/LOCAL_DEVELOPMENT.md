@@ -47,6 +47,8 @@
 
 ## 3. Starting Infrastructure (PostgreSQL & Redis)
 
+> **Windows Port Note**: Local `.env.example` maps Docker PostgreSQL to host port `5433` (`POSTGRES_PORT=5433`) because a native Windows PostgreSQL service commonly occupies `5432`.
+
 ```bash
 npm run infra:up
 ```
@@ -61,6 +63,25 @@ Stop infrastructure:
 
 ```bash
 npm run infra:down
+```
+
+---
+
+## 3.1 Database Setup (Prisma 7)
+
+```bash
+npm run db:validate        # Validate prisma/schema.prisma
+npm run db:generate        # Generate Prisma Client to packages/database/src/generated/prisma
+npm run db:migrate:deploy  # Apply committed migrations to local PostgreSQL
+npm run db:migrate:status  # Inspect migration status
+npm run db:seed            # Run idempotent development seed
+npm run test:db            # Run PostgreSQL + Prisma integration tests
+```
+
+To create a new migration during development:
+
+```bash
+npm run db:migrate -- --name <migration_name>
 ```
 
 ---

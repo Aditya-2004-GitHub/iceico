@@ -2,17 +2,20 @@
 
 Multi-tenant WhatsApp Business messaging and customer engagement SaaS built with **Angular**, **Node.js + Express + TypeScript**, **PostgreSQL (Prisma)**, **Redis + BullMQ**, **Socket.IO**, and the **official Meta WhatsApp Cloud API**.
 
-> **Current Phase**: Phase 1 — Engineering Foundation and Project Setup.
+> **Current Phase**: Phase 2 — PostgreSQL Database Architecture & Prisma ORM 7 Implementation.
 
 ---
 
 ## Quick Start (Local Development)
 
 1. `npm install`
-2. `npm run build:packages`
-3. `Copy-Item .env.example .env` (or `cp .env.example .env`)
-4. `npm run infra:up` (starts PostgreSQL & Redis via Docker Compose)
-5. `npm run dev` (starts Angular web, Express API, and BullMQ worker)
+2. `Copy-Item .env.example .env` (or `cp .env.example .env`)
+3. `npm run infra:up` (starts PostgreSQL on `5433` & Redis on `6379` via Docker Compose)
+4. `npm run db:generate`
+5. `npm run db:migrate:deploy`
+6. `npm run db:seed`
+7. `npm run build:packages`
+8. `npm run dev` (starts Angular web, Express API, and BullMQ worker)
 
 See [Local Development Guide](docs/LOCAL_DEVELOPMENT.md) for full commands and troubleshooting.
 

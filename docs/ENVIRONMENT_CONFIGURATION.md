@@ -10,23 +10,23 @@
 
 ## 2. Variable Reference (`.env.example`)
 
-| Variable                     | Scope       | Default / Example              | Description                                    |
-| ---------------------------- | ----------- | ------------------------------ | ---------------------------------------------- |
-| `NODE_ENV`                   | API, Worker | `development`                  | `development \| test \| staging \| production` |
-| `LOG_LEVEL`                  | API, Worker | `info`                         | Pino log level (`fatal..trace \| silent`)      |
-| `API_PORT`                   | API         | `4000`                         | HTTP listen port                               |
-| `API_BASE_URL`               | API         | `http://localhost:4000`        | Public API base URL                            |
-| `WEB_ORIGIN`                 | API         | `http://localhost:4200`        | Primary frontend origin                        |
-| `CORS_ALLOWED_ORIGINS`       | API         | `http://localhost:4200`        | Comma-separated allowed CORS origins           |
-| `RATE_LIMIT_WINDOW_MS`       | API         | `60000`                        | Rate-limit window in milliseconds              |
-| `RATE_LIMIT_MAX_REQUESTS`    | API         | `100`                          | Max requests per IP per window                 |
-| `BODY_LIMIT`                 | API         | `1mb`                          | JSON/urlencoded max body size                  |
-| `POSTGRES_USER`              | Docker      | `whatsapp_saas`                | Local Postgres user                            |
-| `POSTGRES_PASSWORD`          | Docker      | `change_me_local_dev_password` | Local Postgres password                        |
-| `POSTGRES_DB`                | Docker      | `whatsapp_saas_dev`            | Local Postgres database                        |
-| `POSTGRES_PORT`              | Docker      | `5432`                         | Exposed Postgres port                          |
-| `DATABASE_URL`               | API         | `postgresql://...`             | PostgreSQL connection string                   |
-| `REDIS_PORT`                 | Docker      | `6379`                         | Exposed Redis port                             |
-| `REDIS_URL`                  | API, Worker | `redis://localhost:6379`       | Redis connection string (required by worker)   |
-| `WORKER_CONCURRENCY`         | Worker      | `5`                            | BullMQ worker concurrency                      |
-| `WORKER_SHUTDOWN_TIMEOUT_MS` | Worker      | `10000`                        | Graceful shutdown timeout                      |
+| Variable                     | Scope               | Default / Example                                   | Description                                                          |
+| ---------------------------- | ------------------- | --------------------------------------------------- | -------------------------------------------------------------------- |
+| `NODE_ENV`                   | API, Worker         | `development`                                       | `development \| test \| staging \| production`                       |
+| `LOG_LEVEL`                  | API, Worker         | `info`                                              | Pino log level (`fatal..trace \| silent`)                            |
+| `API_PORT`                   | API                 | `4000`                                              | HTTP listen port                                                     |
+| `API_BASE_URL`               | API                 | `http://localhost:4000`                             | Public API base URL                                                  |
+| `WEB_ORIGIN`                 | API                 | `http://localhost:4200`                             | Primary frontend origin                                              |
+| `CORS_ALLOWED_ORIGINS`       | API                 | `http://localhost:4200`                             | Comma-separated allowed CORS origins                                 |
+| `RATE_LIMIT_WINDOW_MS`       | API                 | `60000`                                             | Rate-limit window in milliseconds                                    |
+| `RATE_LIMIT_MAX_REQUESTS`    | API                 | `100`                                               | Max requests per IP per window                                       |
+| `BODY_LIMIT`                 | API                 | `1mb`                                               | JSON/urlencoded max body size                                        |
+| `POSTGRES_USER`              | Docker              | `whatsapp_saas`                                     | Local Postgres user                                                  |
+| `POSTGRES_PASSWORD`          | Docker              | `change_me_local_dev_password`                      | Local Postgres password                                              |
+| `POSTGRES_DB`                | Docker              | `whatsapp_saas_dev`                                 | Local Postgres database                                              |
+| `POSTGRES_PORT`              | Docker              | `5433`                                              | Exposed Postgres port (`5433` avoids Windows native `5432` conflict) |
+| `DATABASE_URL`               | API, Worker, Prisma | `postgresql://...@localhost:5433/whatsapp_saas_dev` | PostgreSQL connection string (TLS/managed in production)             |
+| `REDIS_PORT`                 | Docker              | `6379`                                              | Exposed Redis port                                                   |
+| `REDIS_URL`                  | API, Worker         | `redis://localhost:6379`                            | Redis connection string (required by worker)                         |
+| `WORKER_CONCURRENCY`         | Worker              | `5`                                                 | BullMQ worker concurrency                                            |
+| `WORKER_SHUTDOWN_TIMEOUT_MS` | Worker              | `10000`                                             | Graceful shutdown timeout                                            |
