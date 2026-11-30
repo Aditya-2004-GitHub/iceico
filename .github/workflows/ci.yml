@@ -53,13 +53,13 @@ jobs:
           npm run db:validate
           npm run db:generate
 
+      - name: Build shared packages
+        run: npm run build:packages
+
       - name: Apply Prisma migrations & seed test database
         run: |
           npm run db:migrate:deploy
           npm run db:seed
-
-      - name: Build shared packages
-        run: npm run build:packages
 
       - name: Run TypeScript checks
         run: npm run typecheck

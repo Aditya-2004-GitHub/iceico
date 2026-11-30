@@ -43,3 +43,12 @@
 - **Quality & Builds**: `format:check`, `lint`, `typecheck`, and `build` (`packages/*`, `api`, `worker`, `web`) all **PASS**.
 - **Live API & Worker**: `/api/v1/health` (`200`), `/api/v1/ready` (`200`, `postgres: up`, `redis: up`), and worker Redis + `DatabaseService` connect/disconnect verified.
 - **Git / Secrets Check**: `.env` remains ignored by Git; no secrets committed.
+
+---
+
+## 5. CI Build-Order Fix (Run `46370014698` / Commit `a00409c`)
+
+- **Root Cause**: In [.github/workflows/ci.yml](../../.github/workflows/ci.yml), `npm run db:seed` executed before `npm run build:packages`. Because `prisma/seed.ts` imports `@whatsapp-saas/database` (whose `exports["."].default` resolves to `./dist/index.js`), the runner failed with `Cannot find module '.../node_modules/@whatsapp-saas/database/dist/index.js'`.
+- **Correction**: Moved `npm run build:packages` immediately after `npm run db:validate` + `npm run db:generate` and before `npm run db:migrate:deploy` + `npm run db:seed`.
+- **Local Verification**: Confirmed `npm run db:validate`, `npm run db:generate`, `npm run build:packages` (producing `packages/database/dist/index.js`), `npm run db:migrate:deploy`, `npm run db:seed`, `npm run format:check`, `npm run lint`, `npm run typecheck`, `npm run test:db`, `npm run test`, and `npm run build` all pass cleanly.
+- **Remaining Limitation**: Remote GitHub Actions re-execution will occur once the updated `.github/workflows/ci.yml` and `docs/phase-reports/PHASE-02.md` are committed and pushed to `main`.
