@@ -47,8 +47,11 @@ const EXPECTED_TABLES = [
 ];
 
 const databaseUrl = process.env['DATABASE_URL'];
+if (!databaseUrl) {
+  throw new Error('DATABASE_URL is required to run database integration tests');
+}
 
-describe.skipIf(!databaseUrl)('PostgreSQL & Prisma Database Integration', () => {
+describe('PostgreSQL & Prisma Database Integration', () => {
   let db: DatabaseService;
   const runSuffix = randomUUID().slice(0, 8);
   const createdTenantIds: string[] = [];

@@ -124,3 +124,18 @@ npm run build
 - **`/api/v1/ready` returns `503 not_ready`**: Ensure Docker Compose is running (`npm run infra:up`) and `DATABASE_URL` / `REDIS_URL` are set in `.env`.
 - **Worker exits on startup**: Worker requires a reachable Redis instance (`REDIS_URL`). Start Redis first.
 - **Shared package import errors**: Run `npm run build:packages` so `dist/` and `.d.ts` files are generated.
+
+### Restricted Role Provisioning (`app_user`)
+
+Migrations create `app_user` with `NOLOGIN` (no hardcoded password in Git). After running `npm run db:migrate:deploy`, provision the local role password from `.env` (`APP_DATABASE_URL` or `APP_DATABASE_PASSWORD`):
+
+```powershell
+npm run db:provision-app-user
+```
+
+### Runtime Role Verification & Connection Separation
+
+- `DATABASE_URL` is used only for `prisma migrate deploy`, `prisma db seed`, and `npm run db:provision-app-user`.
+- `APP_DATABASE_URL` (`app_user`) is required by both `apps/api` and `apps/worker`.
+- `AUTH_DATABASE_URL` (`auth_system_user`) is required by `apps/api` for global auth audits.
+- `provision-app-user.mjs` rejects empty passwords, NUL bytes, and mismatched `<ROLE>_PASSWORD` vs `<ROLE>_URL` credentials.

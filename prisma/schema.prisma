@@ -122,6 +122,11 @@ enum WebhookDeliveryStatus {
   DEAD_LETTER
 }
 
+enum AuthTokenType {
+  EMAIL_VERIFICATION
+  PASSWORD_RESET
+}
+
 // ============================================================================
 // 1. Identity, Tenancy & RBAC (6 tables)
 // ============================================================================
@@ -138,30 +143,31 @@ model Tenant {
   updatedAt    DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
   deletedAt    DateTime?    @map("deleted_at") @db.Timestamptz(6)
 
-  plan                    Plan?                     @relation(fields: [planId], references: [id], onDelete: SetNull)
-  memberships             TenantMembership[]
-  roles                   Role[]
-  subscriptions           Subscription[]
-  usageRecords            UsageRecord[]
-  whatsappAccounts        WhatsappBusinessAccount[]
-  phoneNumbers            PhoneNumber[]
-  messageTemplates        MessageTemplate[]
-  contacts                Contact[]
-  contactGroups           ContactGroup[]
-  contactGroupMembers     ContactGroupMember[]
-  consentRecords          ConsentRecord[]
-  conversations           Conversation[]
-  messages                Message[]
-  messageEvents           MessageEvent[]
-  campaigns               Campaign[]
-  campaignRecipients      CampaignRecipient[]
-  webhookEndpoints        WebhookEndpoint[]
-  webhookDeliveries       WebhookDelivery[]
-  webhookEvents           WebhookEvent[]
-  apiKeys                 ApiKey[]
-  auditLogs               AuditLog[]
-  idempotencyKeys         IdempotencyKey[]
-  outboxEvents            OutboxEvent[]
+  plan                Plan?                     @relation(fields: [planId], references: [id], onDelete: SetNull)
+  memberships         TenantMembership[]
+  roles               Role[]
+  subscriptions       Subscription[]
+  usageRecords        UsageRecord[]
+  whatsappAccounts    WhatsappBusinessAccount[]
+  phoneNumbers        PhoneNumber[]
+  messageTemplates    MessageTemplate[]
+  contacts            Contact[]
+  contactGroups       ContactGroup[]
+  contactGroupMembers ContactGroupMember[]
+  consentRecords      ConsentRecord[]
+  conversations       Conversation[]
+  messages            Message[]
+  messageEvents       MessageEvent[]
+  campaigns           Campaign[]
+  campaignRecipients  CampaignRecipient[]
+  webhookEndpoints    WebhookEndpoint[]
+  webhookDeliveries   WebhookDelivery[]
+  webhookEvents       WebhookEvent[]
+  apiKeys             ApiKey[]
+  auditLogs           AuditLog[]
+  idempotencyKeys     IdempotencyKey[]
+  outboxEvents        OutboxEvent[]
+  sessions            Session[]
 
   @@index([status])
   @@map("tenants")
@@ -181,6 +187,8 @@ model User {
 
   memberships TenantMembership[]
   auditLogs   AuditLog[]
+  sessions    Session[]
+  authTokens  AuthToken[]
 
   @@map("users")
 }
@@ -678,4 +686,47 @@ model OutboxEvent {
   @@index([publishedAt, createdAt])
   @@index([tenantId, createdAt(sort: Desc)])
   @@map("outbox_events")
+}
+
+// ============================================================================
+// 7. Authentication Sessions & Verification/Reset Tokens (Phase 3)
+// ============================================================================
+
+model Session {
+  id                  String    @id @default(uuid()) @db.Uuid
+  userId              String    @map("user_id") @db.Uuid
+  activeTenantId      String?   @map("active_tenant_id") @db.Uuid
+  familyId            String    @map("family_id") @db.Uuid
+  refreshTokenHash    String    @unique @map("refresh_token_hash") @db.VarChar(128)
+  replacedBySessionId String?   @map("replaced_by_session_id") @db.Uuid
+  userAgent           String?   @map("user_agent") @db.VarChar(512)
+  ip                  String?   @db.VarChar(64)
+  lastActivityAt      DateTime  @default(now()) @map("last_activity_at") @db.Timestamptz(6)
+  expiresAt           DateTime  @map("expires_at") @db.Timestamptz(6)
+  revokedAt           DateTime? @map("revoked_at") @db.Timestamptz(6)
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user         User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  activeTenant Tenant? @relation(fields: [activeTenantId], references: [id], onDelete: SetNull)
+
+  @@index([userId, revokedAt])
+  @@index([familyId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+model AuthToken {
+  id        String        @id @default(uuid()) @db.Uuid
+  userId    String        @map("user_id") @db.Uuid
+  type      AuthTokenType
+  tokenHash String        @unique @map("token_hash") @db.VarChar(128)
+  expiresAt DateTime      @map("expires_at") @db.Timestamptz(6)
+  usedAt    DateTime?     @map("used_at") @db.Timestamptz(6)
+  createdAt DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, type])
+  @@index([expiresAt])
+  @@map("auth_tokens")
 }

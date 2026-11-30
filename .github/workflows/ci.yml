@@ -28,6 +28,10 @@ jobs:
 
     env:
       DATABASE_URL: postgresql://whatsapp_saas:ci_test_password@localhost:5432/whatsapp_saas_test?schema=public
+      APP_DATABASE_URL: postgresql://app_user:ci_app_user_test_password@localhost:5432/whatsapp_saas_test?schema=public
+      AUTH_DATABASE_URL: postgresql://auth_system_user:ci_auth_system_test_password@localhost:5432/whatsapp_saas_test?schema=public
+      INGEST_DATABASE_URL: postgresql://webhook_ingest_user:ci_ingest_test_password@localhost:5432/whatsapp_saas_test?schema=public
+      PLATFORM_ADMIN_DATABASE_URL: postgresql://platform_admin_user:ci_platform_admin_test_password@localhost:5432/whatsapp_saas_test?schema=public
 
     steps:
       - name: Checkout repository
@@ -59,6 +63,7 @@ jobs:
       - name: Apply Prisma migrations & seed test database
         run: |
           npm run db:migrate:deploy
+          npm run db:provision-app-user
           npm run db:seed
 
       - name: Run TypeScript checks

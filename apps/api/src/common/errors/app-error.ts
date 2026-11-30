@@ -33,3 +33,21 @@ export class ValidationError extends AppError {
     super(400, 'VALIDATION_ERROR', message, details);
   }
 }
+
+export class UnauthorizedError extends AppError {
+  constructor(message = 'Authentication required', code = 'UNAUTHORIZED') {
+    super(401, code, message);
+  }
+}
+
+export class ForbiddenError extends AppError {
+  constructor(message = 'Access denied', code = 'FORBIDDEN') {
+    super(403, code, message);
+  }
+}
+
+export class ConflictError extends AppError {
+  constructor(message = 'Resource conflict', code = 'CONFLICT') {
+    super(409, code, message);
+  }
+}

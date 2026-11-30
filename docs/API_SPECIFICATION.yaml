@@ -9,6 +9,112 @@ servers:
   - url: http://localhost:4000/api/v1
     description: Local development server
 paths:
+  /auth/register:
+    post:
+      summary: Register a new user account
+      responses:
+        '201':
+          description: User registered (pending email verification)
+        '409':
+          description: Email already exists
+  /auth/login:
+    post:
+      summary: Authenticate user and issue HttpOnly access/refresh cookies + CSRF cookie
+      responses:
+        '200':
+          description: Authenticated
+        '401':
+          description: Invalid credentials
+        '403':
+          description: Email not verified or account disabled
+  /auth/refresh:
+    post:
+      summary: Rotate refresh token cookie (requires CSRF header; detects token reuse)
+      responses:
+        '200':
+          description: Session rotated
+        '401':
+          description: Session invalid, expired, or reuse detected
+  /auth/logout:
+    post:
+      summary: Revoke current session (requires auth + CSRF)
+      responses:
+        '200':
+          description: Logged out
+  /auth/verify-email:
+    post:
+      summary: Verify user email with single-use token
+      responses:
+        '200':
+          description: Email verified
+  /auth/resend-verification:
+    post:
+      summary: Resend email verification token (non-enumerating)
+      responses:
+        '200':
+          description: Request accepted
+  /auth/forgot-password:
+    post:
+      summary: Request password reset token (non-enumerating)
+      responses:
+        '200':
+          description: Request accepted
+  /auth/reset-password:
+    post:
+      summary: Reset password with single-use token and revoke all sessions
+      responses:
+        '200':
+          description: Password reset
+  /auth/me:
+    get:
+      summary: Get authenticated user profile and active memberships
+      responses:
+        '200':
+          description: Profile returned
+  /auth/change-password:
+    patch:
+      summary: Change password for authenticated user and revoke other sessions (requires CSRF)
+      responses:
+        '200':
+          description: Password updated
+  /auth/sessions:
+    get:
+      summary: List active sessions for authenticated user
+      responses:
+        '200':
+          description: Active sessions list
+    delete:
+      summary: Revoke all active sessions (logout all, requires CSRF)
+      responses:
+        '200':
+          description: All sessions revoked
+  /auth/sessions/{sessionId}:
+    delete:
+      summary: Revoke a specific session owned by authenticated user (requires CSRF)
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Session revoked
+  /tenants/memberships:
+    get:
+      summary: List active tenant memberships and RBAC roles/permissions for current user
+      responses:
+        '200':
+          description: Memberships returned
+  /tenants/switch:
+    post:
+      summary: Switch active tenant for current session (requires membership + CSRF)
+      responses:
+        '200':
+          description: Active tenant switched
+        '403':
+          description: Tenant access denied
   /:
     get:
       summary: API root metadata

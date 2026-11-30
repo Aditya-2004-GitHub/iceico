@@ -1,6 +1,19 @@
 import { Worker, type ConnectionOptions } from 'bullmq';
+import type { DatabaseService, Prisma } from '@whatsapp-saas/database';
 import { QUEUE_NAMES } from '@whatsapp-saas/shared-config';
 import type { WorkerLogger } from '../logger.js';
+
+/**
+ * Helper for all future tenant-scoped worker jobs: establishes transaction-local
+ * PostgreSQL RLS context (`app.current_tenant_id`) from trusted stored job data.
+ */
+export async function runWithWorkerTenantContext<T>(
+  db: DatabaseService,
+  tenantId: string,
+  fn: (tx: Prisma.TransactionClient) => Promise<T>,
+): Promise<T> {
+  return db.withTenantContext(tenantId, fn);
+}
 
 /**
  * Example foundation worker registration for Phase 1.

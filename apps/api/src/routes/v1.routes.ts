@@ -1,4 +1,5 @@
 import { Router, type Request, type Response } from 'express';
+import type { DatabaseService, PrismaClient } from '@whatsapp-saas/database';
 import type {
   ApiRootPayload,
   DependencyCheckResult,
@@ -6,9 +7,13 @@ import type {
   ReadinessPayload,
 } from '@whatsapp-saas/shared-types';
 import type { ApiEnv } from '../config/env.js';
+import type { AppLogger } from '../common/logger/logger.js';
+import type { MailAdapter } from '../infrastructure/mail/mail.adapter.js';
 import { buildSuccessResponse } from '../common/utils/api-response.js';
 import { checkPostgresReadiness } from '../infrastructure/postgres.js';
 import { checkRedisReadiness } from '../infrastructure/redis.js';
+import { createAuthRouter } from '../modules/auth/auth.routes.js';
+import { createTenantsRouter } from '../modules/tenants/tenants.routes.js';
 
 export interface ReadinessChecker {
   checkPostgres: (url: string | undefined) => Promise<DependencyCheckResult>;
@@ -20,9 +25,21 @@ const defaultReadinessChecker: ReadinessChecker = {
   checkRedis: checkRedisReadiness,
 };
 
+export interface V1RouterOptions {
+  env: ApiEnv;
+  checker?: ReadinessChecker;
+  prisma?: PrismaClient;
+  mailAdapter?: MailAdapter;
+}
+
 export function createV1Router(
   env: ApiEnv,
   checker: ReadinessChecker = defaultReadinessChecker,
+  prisma?: PrismaClient,
+  mailAdapter?: MailAdapter,
+  logger?: AppLogger,
+  db?: DatabaseService,
+  authAuditDb?: DatabaseService,
 ): Router {
   const router = Router();
 
@@ -52,7 +69,7 @@ export function createV1Router(
   router.get('/ready', async (_req: Request, res: Response) => {
     const requestId = String(res.locals.requestId ?? 'unknown');
     const [postgres, redis] = await Promise.all([
-      checker.checkPostgres(env.DATABASE_URL),
+      checker.checkPostgres(env.APP_DATABASE_URL),
       checker.checkRedis(env.REDIS_URL),
     ]);
 
@@ -66,6 +83,11 @@ export function createV1Router(
 
     res.status(isReady ? 200 : 503).json(buildSuccessResponse(payload, requestId));
   });
+
+  if (prisma && mailAdapter) {
+    router.use('/auth', createAuthRouter(prisma, mailAdapter, env, logger, db, authAuditDb));
+    router.use('/tenants', createTenantsRouter(prisma, env, db));
+  }
 
   return router;
 }

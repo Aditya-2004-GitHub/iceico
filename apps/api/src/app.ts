@@ -1,9 +1,12 @@
 import express, { type Express } from 'express';
+import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import helmet from 'helmet';
+import type { DatabaseService, PrismaClient } from '@whatsapp-saas/database';
 import { APP_CONSTANTS } from '@whatsapp-saas/shared-config';
 import type { ApiEnv } from './config/env.js';
 import type { AppLogger } from './common/logger/logger.js';
+import { DevMailAdapter, type MailAdapter } from './infrastructure/mail/mail.adapter.js';
 import { requestIdMiddleware } from './common/middleware/request-id.middleware.js';
 import { createApiRateLimiter } from './common/middleware/rate-limit.middleware.js';
 import { notFoundMiddleware } from './common/middleware/not-found.middleware.js';
@@ -14,9 +17,21 @@ export interface CreateAppOptions {
   env: ApiEnv;
   logger: AppLogger;
   readinessChecker?: ReadinessChecker;
+  prisma?: PrismaClient;
+  db?: DatabaseService;
+  authAuditDb?: DatabaseService;
+  mailAdapter?: MailAdapter;
 }
 
-export function createApp({ env, logger, readinessChecker }: CreateAppOptions): Express {
+export function createApp({
+  env,
+  logger,
+  readinessChecker,
+  prisma,
+  db,
+  authAuditDb,
+  mailAdapter,
+}: CreateAppOptions): Express {
   const app = express();
 
   app.disable('x-powered-by');
@@ -52,11 +67,16 @@ export function createApp({ env, logger, readinessChecker }: CreateAppOptions): 
     }),
   );
 
+  app.use(cookieParser());
   app.use(express.json({ limit: env.BODY_LIMIT }));
   app.use(express.urlencoded({ extended: true, limit: env.BODY_LIMIT }));
   app.use(createApiRateLimiter(env.RATE_LIMIT_WINDOW_MS, env.RATE_LIMIT_MAX_REQUESTS));
 
-  app.use(APP_CONSTANTS.API_PREFIX, createV1Router(env, readinessChecker));
+  const effectiveMailAdapter = mailAdapter ?? new DevMailAdapter(logger);
+  app.use(
+    APP_CONSTANTS.API_PREFIX,
+    createV1Router(env, readinessChecker, prisma, effectiveMailAdapter, logger, db, authAuditDb),
+  );
 
   app.use(notFoundMiddleware);
   app.use(createErrorHandlerMiddleware(logger, env.NODE_ENV));

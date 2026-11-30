@@ -1,69 +1,82 @@
 import 'dotenv/config';
-import { getSharedDatabaseService, type DatabaseService } from '@whatsapp-saas/database';
+import { createDatabaseService, getSharedDatabaseService } from '@whatsapp-saas/database';
 import { parseApiEnv } from './config/env.js';
 import { createLogger } from './common/logger/logger.js';
 import { createApp } from './app.js';
+import { checkRedisReadiness } from './infrastructure/redis.js';
 
-const env = parseApiEnv();
-const logger = createLogger(env.LOG_LEVEL, 'api');
+async function bootstrap(): Promise<void> {
+  const env = parseApiEnv();
+  const logger = createLogger(env.LOG_LEVEL, 'api');
 
-const db: DatabaseService | undefined = env.DATABASE_URL
-  ? getSharedDatabaseService({ databaseUrl: env.DATABASE_URL, logger })
-  : undefined;
-
-const app = createApp({
-  env,
-  logger,
-  readinessChecker: db
-    ? {
-        checkPostgres: () => db.checkHealth(),
-        checkRedis: async (url) => {
-          const { checkRedisReadiness } = await import('./infrastructure/redis.js');
-          return checkRedisReadiness(url);
-        },
-      }
-    : undefined,
-});
-
-const server = app.listen(env.API_PORT, () => {
-  logger.info(
-    { port: env.API_PORT, environment: env.NODE_ENV },
-    'WhatsApp SaaS API server started',
-  );
-});
-
-let isShuttingDown = false;
-
-function shutdown(signal: string): void {
-  if (isShuttingDown) {
-    return;
-  }
-  isShuttingDown = true;
-  logger.info({ signal }, 'Graceful shutdown initiated');
-
-  server.close((err) => {
-    if (err) {
-      logger.error({ err }, 'Error during HTTP server shutdown');
-      process.exit(1);
-    }
-
-    const closeDb = db ? db.disconnect() : Promise.resolve();
-    closeDb
-      .then(() => {
-        logger.info('HTTP server and database closed cleanly');
-        process.exit(0);
-      })
-      .catch((dbErr) => {
-        logger.error({ err: dbErr }, 'Error during database disconnect');
-        process.exit(1);
-      });
+  const db = getSharedDatabaseService({ databaseUrl: env.APP_DATABASE_URL, logger });
+  const authAuditDb = createDatabaseService({
+    databaseUrl: env.AUTH_DATABASE_URL,
+    logger,
+    maxPoolSize: 3,
   });
 
-  setTimeout(() => {
-    logger.error('Forced shutdown after timeout');
-    process.exit(1);
-  }, 10_000).unref();
+  await db.connect();
+  await db.verifyRole('app_user');
+  await authAuditDb.connect();
+  await authAuditDb.verifyRole('auth_system_user');
+
+  const app = createApp({
+    env,
+    logger,
+    prisma: db.client,
+    db,
+    authAuditDb,
+    readinessChecker: {
+      checkPostgres: () => db.checkHealth(),
+      checkRedis: (url) => checkRedisReadiness(url),
+    },
+  });
+
+  const server = app.listen(env.API_PORT, () => {
+    logger.info(
+      { port: env.API_PORT, environment: env.NODE_ENV },
+      'WhatsApp SaaS API server started',
+    );
+  });
+
+  let isShuttingDown = false;
+
+  const shutdown = (signal: string): void => {
+    if (isShuttingDown) {
+      return;
+    }
+    isShuttingDown = true;
+    logger.info({ signal }, 'Graceful shutdown initiated');
+
+    server.close((err) => {
+      if (err) {
+        logger.error({ err }, 'Error during HTTP server shutdown');
+        process.exit(1);
+      }
+
+      Promise.all([db.disconnect(), authAuditDb.disconnect()])
+        .then(() => {
+          logger.info('HTTP server and databases closed cleanly');
+          process.exit(0);
+        })
+        .catch((dbErr) => {
+          logger.error({ err: dbErr }, 'Error during database disconnect');
+          process.exit(1);
+        });
+    });
+
+    setTimeout(() => {
+      logger.error('Forced shutdown after timeout');
+      process.exit(1);
+    }, 10_000).unref();
+  };
+
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
-process.on('SIGTERM', () => shutdown('SIGTERM'));
-process.on('SIGINT', () => shutdown('SIGINT'));
+bootstrap().catch((err) => {
+  console.error('API bootstrap failed:', err instanceof Error ? err.message : err);
+  process.exit(1);
+});

@@ -1,0 +1,495 @@
+import { resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import dotenv from 'dotenv';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  ConsentStatus,
+  createDatabaseService,
+  type DatabaseService,
+  MembershipStatus,
+  PhoneNumberStatus,
+  WabaStatus,
+} from '../index.js';
+
+if (
+  !process.env['DATABASE_URL'] ||
+  !process.env['APP_DATABASE_URL'] ||
+  !process.env['AUTH_DATABASE_URL'] ||
+  !process.env['INGEST_DATABASE_URL'] ||
+  !process.env['PLATFORM_ADMIN_DATABASE_URL']
+) {
+  dotenv.config({ path: resolve(import.meta.dirname, '../../../../.env') });
+}
+
+const adminUrl = process.env['DATABASE_URL'];
+const appUrl = process.env['APP_DATABASE_URL'];
+const authUrl = process.env['AUTH_DATABASE_URL'];
+const ingestUrl = process.env['INGEST_DATABASE_URL'];
+const platformAdminUrl = process.env['PLATFORM_ADMIN_DATABASE_URL'];
+
+if (!adminUrl || !appUrl || !authUrl || !ingestUrl || !platformAdminUrl) {
+  throw new Error(
+    'DATABASE_URL, APP_DATABASE_URL, AUTH_DATABASE_URL, INGEST_DATABASE_URL, and PLATFORM_ADMIN_DATABASE_URL are required for RLS integration tests',
+  );
+}
+
+describe('PostgreSQL Row-Level Security (RLS), Privileged Roles & Concurrency Integrity', () => {
+  let adminDb: DatabaseService;
+  let appDb: DatabaseService;
+  let workerAppDb: DatabaseService;
+  let authAuditDb: DatabaseService;
+  let ingestDb: DatabaseService;
+  let platformAdminDb: DatabaseService;
+  const suffix = randomUUID().slice(0, 8);
+  const createdTenantIds: string[] = [];
+  const createdUserIds: string[] = [];
+
+  beforeAll(async () => {
+    adminDb = createDatabaseService({ databaseUrl: adminUrl });
+    appDb = createDatabaseService({ databaseUrl: appUrl, maxPoolSize: 2 });
+    workerAppDb = createDatabaseService({ databaseUrl: appUrl, maxPoolSize: 2 });
+    authAuditDb = createDatabaseService({ databaseUrl: authUrl, maxPoolSize: 1 });
+    ingestDb = createDatabaseService({ databaseUrl: ingestUrl, maxPoolSize: 1 });
+    platformAdminDb = createDatabaseService({ databaseUrl: platformAdminUrl, maxPoolSize: 1 });
+    await Promise.all([
+      adminDb.connect(),
+      appDb.connect(),
+      workerAppDb.connect(),
+      authAuditDb.connect(),
+      ingestDb.connect(),
+      platformAdminDb.connect(),
+    ]);
+  });
+
+  afterAll(async () => {
+    if (createdTenantIds.length > 0) {
+      await adminDb.client.tenant.deleteMany({ where: { id: { in: createdTenantIds } } });
+    }
+    if (createdUserIds.length > 0) {
+      await adminDb.client.user.deleteMany({ where: { id: { in: createdUserIds } } });
+    }
+    await Promise.all([
+      platformAdminDb.disconnect(),
+      ingestDb.disconnect(),
+      authAuditDb.disconnect(),
+      workerAppDb.disconnect(),
+      appDb.disconnect(),
+      adminDb.disconnect(),
+    ]);
+  });
+
+  it('verifies app_user is restricted, owns no tables, cannot SET ROLE, and cannot forge app.current_scope', async () => {
+    const roleRows = await appDb.client.$queryRaw<
+      Array<{
+        rolsuper: boolean;
+        rolbypassrls: boolean;
+        rolcreaterole: boolean;
+        rolcreatedb: boolean;
+        current_user: string;
+      }>
+    >`
+      SELECT rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, current_user::text
+      FROM pg_roles
+      WHERE rolname = current_user
+    `;
+    expect(roleRows[0]?.current_user).toBe('app_user');
+    expect(roleRows[0]?.rolsuper).toBe(false);
+    expect(roleRows[0]?.rolbypassrls).toBe(false);
+    expect(roleRows[0]?.rolcreaterole).toBe(false);
+    expect(roleRows[0]?.rolcreatedb).toBe(false);
+
+    // app_user must not own any tables in public schema
+    const ownedTables = await appDb.client.$queryRaw<Array<{ tablename: string }>>`
+      SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tableowner = 'app_user'
+    `;
+    expect(ownedTables).toHaveLength(0);
+
+    // app_user role verification passes for app_user and rejects wrong role expectations
+    expect(await appDb.verifyRole('app_user')).toBe('app_user');
+    await expect(appDb.verifyRole('platform_admin_user')).rejects.toThrow(
+      "Unexpected PostgreSQL role: expected 'platform_admin_user', got 'app_user'",
+    );
+
+    // app_user cannot escalate via SET ROLE to any privileged role
+    await expect(appDb.client.$executeRaw`SET ROLE platform_admin_user`).rejects.toThrow();
+    await expect(appDb.client.$executeRaw`SET ROLE auth_system_user`).rejects.toThrow();
+    await expect(appDb.client.$executeRaw`SET ROLE webhook_ingest_user`).rejects.toThrow();
+
+    // Even if app_user sets app.current_scope = 'platform_admin', RLS ignores it completely
+    await expect(
+      appDb.client.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT set_config('app.current_scope', 'platform_admin', true)`;
+        await tx.webhookEvent.create({
+          data: {
+            tenantId: null,
+            provider: 'meta',
+            eventKey: `forged_scope_${suffix}`,
+            payloadJson: {},
+          },
+        });
+      }),
+    ).rejects.toThrow();
+  });
+
+  it('enforces RLS across business tables, rollbacks, pooled reuse, concurrent tx, and worker access', async () => {
+    const tenantA = await adminDb.client.tenant.create({
+      data: { name: 'RLS Tenant A', slug: `rls-a-${suffix}` },
+    });
+    const tenantB = await adminDb.client.tenant.create({
+      data: { name: 'RLS Tenant B', slug: `rls-b-${suffix}` },
+    });
+    createdTenantIds.push(tenantA.id, tenantB.id);
+
+    const contactA = await appDb.withTenantContext(tenantA.id, async (tx) => {
+      const waba = await tx.whatsappBusinessAccount.create({
+        data: {
+          tenantId: tenantA.id,
+          metaWabaId: `rls_waba_a_${suffix}`,
+          displayName: 'WABA A',
+          status: WabaStatus.CONNECTED,
+        },
+      });
+      await tx.phoneNumber.create({
+        data: {
+          tenantId: tenantA.id,
+          wabaId: waba.id,
+          metaPhoneNumberId: `rls_pn_a_${suffix}`,
+          displayPhoneNumber: '+919800000011',
+          status: PhoneNumberStatus.CONNECTED,
+        },
+      });
+      await tx.apiKey.create({
+        data: {
+          tenantId: tenantA.id,
+          name: 'Key A',
+          keyPrefix: 'wa_a',
+          keyHash: `hash_a_${suffix}`,
+        },
+      });
+      return tx.contact.create({
+        data: {
+          tenantId: tenantA.id,
+          phoneE164: '+919800000001',
+          name: 'Tenant A Contact',
+          consentStatus: ConsentStatus.OPTED_IN,
+        },
+      });
+    });
+
+    const contactB = await appDb.withTenantContext(tenantB.id, async (tx) => {
+      await tx.apiKey.create({
+        data: {
+          tenantId: tenantB.id,
+          name: 'Key B',
+          keyPrefix: 'wa_b',
+          keyHash: `hash_b_${suffix}`,
+        },
+      });
+      return tx.contact.create({
+        data: {
+          tenantId: tenantB.id,
+          phoneE164: '+919800000002',
+          name: 'Tenant B Contact',
+          consentStatus: ConsentStatus.OPTED_IN,
+        },
+      });
+    });
+
+    expect(
+      await appDb.client.contact.findMany({ where: { id: { in: [contactA.id, contactB.id] } } }),
+    ).toHaveLength(0);
+
+    const tenantAContacts = await appDb.withTenantContext(tenantA.id, (tx) =>
+      tx.contact.findMany({ where: { id: { in: [contactA.id, contactB.id] } } }),
+    );
+    expect(tenantAContacts).toHaveLength(1);
+    expect(tenantAContacts[0]?.id).toBe(contactA.id);
+
+    expect(
+      (
+        await appDb.withTenantContext(tenantA.id, (tx) =>
+          tx.contact.updateMany({ where: { id: contactB.id }, data: { name: 'Tampered' } }),
+        )
+      ).count,
+    ).toBe(0);
+
+    expect(
+      (
+        await appDb.withTenantContext(tenantA.id, (tx) =>
+          tx.contact.deleteMany({ where: { id: contactB.id } }),
+        )
+      ).count,
+    ).toBe(0);
+
+    await expect(
+      appDb.withTenantContext(tenantA.id, (tx) =>
+        tx.contact.create({
+          data: {
+            tenantId: tenantB.id,
+            phoneE164: '+919800000099',
+            name: 'Cross Tenant Insert',
+          },
+        }),
+      ),
+    ).rejects.toThrow();
+
+    // Rollback clears tenant context
+    await expect(
+      appDb.withTenantContext(tenantA.id, async (tx) => {
+        await tx.contact.findMany();
+        throw new Error('Simulated rollback');
+      }),
+    ).rejects.toThrow('Simulated rollback');
+
+    expect(
+      await appDb.client.contact.findMany({ where: { id: { in: [contactA.id, contactB.id] } } }),
+    ).toHaveLength(0);
+
+    // Concurrent tenant transactions remain isolated
+    const [concurrentA, concurrentB] = await Promise.all([
+      workerAppDb.withTenantContext(tenantA.id, (tx) =>
+        tx.apiKey.findMany({
+          where: { keyHash: { in: [`hash_a_${suffix}`, `hash_b_${suffix}`] } },
+        }),
+      ),
+      workerAppDb.withTenantContext(tenantB.id, (tx) =>
+        tx.apiKey.findMany({
+          where: { keyHash: { in: [`hash_a_${suffix}`, `hash_b_${suffix}`] } },
+        }),
+      ),
+    ]);
+    expect(concurrentA).toHaveLength(1);
+    expect(concurrentA[0]?.tenantId).toBe(tenantA.id);
+    expect(concurrentB).toHaveLength(1);
+    expect(concurrentB[0]?.tenantId).toBe(tenantB.id);
+  });
+
+  it('enforces role/membership isolation, blocks non-system global roles, and serializes concurrent role reassignment', async () => {
+    const tenantA = await adminDb.client.tenant.create({
+      data: { name: 'RBAC Tenant A', slug: `rbac-a-${suffix}` },
+    });
+    const tenantB = await adminDb.client.tenant.create({
+      data: { name: 'RBAC Tenant B', slug: `rbac-b-${suffix}` },
+    });
+    createdTenantIds.push(tenantA.id, tenantB.id);
+
+    const userA = await adminDb.client.user.create({
+      data: { email: `rls-user-a-${suffix}@example.com`, passwordHash: 'x', name: 'User A' },
+    });
+    const userB = await adminDb.client.user.create({
+      data: { email: `rls-user-b-${suffix}@example.com`, passwordHash: 'x', name: 'User B' },
+    });
+    createdUserIds.push(userA.id, userB.id);
+
+    const systemAgentRole = await adminDb.client.role.findFirstOrThrow({
+      where: { tenantId: null, name: 'Agent', isSystem: true },
+    });
+
+    // Global non-system role (tenantId=null, isSystem=false) cannot be assigned
+    const nonSystemGlobalRole = await adminDb.client.role.create({
+      data: { tenantId: null, name: `NonSystemGlobal-${suffix}`, isSystem: false },
+    });
+    await expect(
+      adminDb.client.tenantMembership.create({
+        data: {
+          tenantId: tenantA.id,
+          userId: userA.id,
+          roleId: nonSystemGlobalRole.id,
+          status: MembershipStatus.ACTIVE,
+        },
+      }),
+    ).rejects.toThrow(/Global non-system role/);
+    await adminDb.client.role.delete({ where: { id: nonSystemGlobalRole.id } });
+
+    // Tenant A custom role
+    const roleA = await appDb.withTenantContext(tenantA.id, (tx) =>
+      tx.role.create({
+        data: { tenantId: tenantA.id, name: `ConcurrentRoleA-${suffix}`, isSystem: false },
+      }),
+    );
+
+    // Concurrent role reassignment vs membership insertion test:
+    // Tx 1 inserts a membership in Tenant A using roleA (acquiring FOR SHARE on roleA) and holds briefly.
+    // Tx 2 concurrently attempts to convert roleA into a Tenant B role (or global role).
+    // FOR SHARE serializes Tx 2 until Tx 1 commits, and then prevent_role_tenant_reassignment_violation rejects Tx 2!
+    const tx1 = adminDb.client.$transaction(async (tx) => {
+      const m = await tx.tenantMembership.create({
+        data: {
+          tenantId: tenantA.id,
+          userId: userA.id,
+          roleId: roleA.id,
+          status: MembershipStatus.ACTIVE,
+        },
+      });
+      await new Promise((r) => setTimeout(r, 150));
+      return m;
+    });
+
+    const tx2 = (async () => {
+      await new Promise((r) => setTimeout(r, 30));
+      return adminDb.client.role.update({
+        where: { id: roleA.id },
+        data: { tenantId: null, isSystem: false },
+      });
+    })();
+
+    const [res1, res2] = await Promise.allSettled([tx1, tx2]);
+    expect(res1.status).toBe('fulfilled');
+    expect(res2.status).toBe('rejected');
+
+    // Global system role can be assigned legitimately
+    const memB = await appDb.withTenantContext(tenantB.id, (tx) =>
+      tx.tenantMembership.create({
+        data: {
+          tenantId: tenantB.id,
+          userId: userB.id,
+          roleId: systemAgentRole.id,
+          status: MembershipStatus.ACTIVE,
+        },
+      }),
+    );
+    expect(memB.roleId).toBe(systemAgentRole.id);
+  });
+
+  it('enforces strict audit_logs actor/tenant validation and dedicated auth_system_user / platform_admin_user roles', async () => {
+    const tenantA = await adminDb.client.tenant.create({
+      data: { name: 'Audit Tenant A', slug: `audit-a-${suffix}` },
+    });
+    const tenantB = await adminDb.client.tenant.create({
+      data: { name: 'Audit Tenant B', slug: `audit-b-${suffix}` },
+    });
+    createdTenantIds.push(tenantA.id, tenantB.id);
+
+    const userA = await adminDb.client.user.create({
+      data: { email: `audit-a-${suffix}@example.com`, passwordHash: 'x', name: 'Audit User A' },
+    });
+    const userB = await adminDb.client.user.create({
+      data: { email: `audit-b-${suffix}@example.com`, passwordHash: 'x', name: 'Audit User B' },
+    });
+    createdUserIds.push(userA.id, userB.id);
+
+    // 1. Tenant A cannot insert an audit record for Tenant B
+    await expect(
+      appDb.withTenantAndUserContext(tenantA.id, userA.id, (tx) =>
+        tx.auditLog.create({
+          data: {
+            tenantId: tenantB.id,
+            actorUserId: userA.id,
+            action: 'illegal.cross_tenant',
+            resourceType: 'contact',
+          },
+        }),
+      ),
+    ).rejects.toThrow();
+
+    // 2. Tenant A cannot insert a platform-level (tenantId = null) audit record
+    await expect(
+      appDb.withTenantAndUserContext(tenantA.id, userA.id, async (tx) => {
+        await tx.$executeRaw`
+          INSERT INTO "audit_logs" ("id", "tenant_id", "actor_user_id", "action", "resource_type")
+          VALUES (gen_random_uuid(), NULL, ${userA.id}::uuid, 'illegal.platform', 'system')
+        `;
+      }),
+    ).rejects.toThrow();
+
+    // 3. Tenant A cannot impersonate another actor (actorUserId != current_user_id)
+    await expect(
+      appDb.withTenantAndUserContext(tenantA.id, userA.id, (tx) =>
+        tx.auditLog.create({
+          data: {
+            tenantId: tenantA.id,
+            actorUserId: userB.id,
+            action: 'illegal.impersonation',
+            resourceType: 'contact',
+          },
+        }),
+      ),
+    ).rejects.toThrow();
+
+    // 4. Valid tenant audit insert succeeds when tenantId and actorUserId match context
+    const tenantAudit = await appDb.withTenantAndUserContext(tenantA.id, userA.id, (tx) =>
+      tx.auditLog.create({
+        data: {
+          tenantId: tenantA.id,
+          actorUserId: userA.id,
+          action: `tenantA.valid.${suffix}`,
+          resourceType: 'contact',
+        },
+      }),
+    );
+
+    // 5. Dedicated auth_system_user inserts global auth audit (tenantId = null), cannot SELECT audit_logs
+    await authAuditDb.client.$executeRaw`
+      INSERT INTO "audit_logs" ("id", "tenant_id", "actor_user_id", "action", "resource_type")
+      VALUES (gen_random_uuid(), NULL, ${userA.id}::uuid, ${`auth.system.${suffix}`}, 'user')
+    `;
+    await expect(authAuditDb.client.auditLog.findMany()).rejects.toThrow();
+
+    // 6. Dedicated platform_admin_user inserts & reads platform audit records
+    const platformAudit = await platformAdminDb.client.auditLog.create({
+      data: {
+        tenantId: null,
+        action: `platform.admin.${suffix}`,
+        resourceType: 'system',
+      },
+    });
+
+    // Tenant A cannot read platform audit records
+    const visibleToA = await appDb.withTenantContext(tenantA.id, (tx) =>
+      tx.auditLog.findMany({ where: { id: { in: [platformAudit.id, tenantAudit.id] } } }),
+    );
+    expect(visibleToA.map((a) => a.id)).toEqual([tenantAudit.id]);
+
+    // Platform admin can read both
+    const visibleToAdmin = await platformAdminDb.client.auditLog.findMany({
+      where: { id: { in: [platformAudit.id, tenantAudit.id] } },
+    });
+    expect(visibleToAdmin).toHaveLength(2);
+
+    // 7. Dedicated webhook_ingest_user handles unassigned & assigned webhook_events; app_user cannot
+    const unassignedEvent = await ingestDb.client.webhookEvent.create({
+      data: {
+        tenantId: null,
+        provider: 'meta',
+        eventKey: `ingest_unassigned_${suffix}`,
+        payloadJson: { ok: true },
+      },
+    });
+    const assignedEvent = await ingestDb.client.webhookEvent.create({
+      data: {
+        tenantId: tenantB.id,
+        provider: 'meta',
+        eventKey: `ingest_assigned_${suffix}`,
+        payloadJson: { ok: true },
+      },
+    });
+
+    expect(
+      await appDb.withTenantContext(tenantA.id, (tx) =>
+        tx.webhookEvent.findMany({
+          where: { id: { in: [unassignedEvent.id, assignedEvent.id] } },
+        }),
+      ),
+    ).toHaveLength(0);
+
+    expect(
+      (
+        await appDb.withTenantContext(tenantB.id, (tx) =>
+          tx.webhookEvent.findMany({
+            where: { id: { in: [unassignedEvent.id, assignedEvent.id] } },
+          }),
+        )
+      ).map((e) => e.id),
+    ).toEqual([assignedEvent.id]);
+
+    // Cleanup via adminDb
+    await adminDb.client.auditLog.deleteMany({
+      where: {
+        action: { in: [tenantAudit.action, platformAudit.action, `auth.system.${suffix}`] },
+      },
+    });
+    await adminDb.client.webhookEvent.deleteMany({
+      where: { id: { in: [unassignedEvent.id, assignedEvent.id] } },
+    });
+  });
+});

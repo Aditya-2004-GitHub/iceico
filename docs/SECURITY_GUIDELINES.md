@@ -15,7 +15,8 @@ Security controls (authentication, RBAC, tenant isolation, Zod validation, webho
 - **Browser Sessions**:
   - Short-lived access token + rotating refresh token stored in `HttpOnly`, `Secure`, `SameSite=Lax` (or `Strict` where compatible) cookies—never in `localStorage`.
   - **Refresh-Token Reuse Detection**: Refresh tokens belong to a token family; presenting a previously rotated/revoked refresh token immediately revokes the entire session family and logs a security audit event.
-  - **CSRF Protection**: Double-submit or synchronizer CSRF token required on state-changing cookie-authenticated requests.
+  - **Local HTTP vs. Production HTTPS Cookies**: In local HTTP development (`NODE_ENV=development`), `COOKIE_SECURE` defaults to `false` (`COOKIE_SAME_SITE=lax`) so `http://localhost` browsers accept cookies. In `NODE_ENV=production`, `COOKIE_SECURE` defaults to `true` (HTTPS required) and `ACCESS_TOKEN_SECRET` must be explicitly configured (minimum 32 characters).
+  - **Mail Delivery**: Email verification and password reset use a provider-independent `MailAdapter` (`DevMailAdapter` in development, which logs safely without sending real emails or requiring SMTP credentials).
 - **CORS**: Explicit allowlist of trusted origins (`WEB_ORIGIN`); wildcard credentialed CORS is forbidden.
 
 ### 2.2 Role-Based Access Control (RBAC)
@@ -60,3 +61,16 @@ Security controls (authentication, RBAC, tenant isolation, Zod validation, webho
 | **Brute-Force / Credential Stuffing**             | Unauthorized login                         | Distributed Redis rate limits (`rl:login:{ip}:{identity}`), progressive backoff                       |
 | **Opt-Out Bypass**                                | Legal/Meta policy violation & account ban  | Server-side & worker-side consent/suppression checks before enqueue and send                          |
 | **Secret Leakage in Logs / Errors**               | Credential compromise                      | Centralized error handler strips stack/secrets; logger redaction rules                                |
+
+---
+
+## 5. Phase 3 Security Hardening Controls
+
+- **Atomic Refresh Rotation & Concurrent Replay**: `AuthRepository.rotateSession()` creates the replacement session and conditionally updates the original (`revokedAt IS NULL AND replacedBySessionId IS NULL AND expiresAt > now`) inside a single Prisma transaction. If `count !== 1`, the transaction rolls back the candidate replacement and `AuthService.refresh()` revokes the entire `familyId` (`TOKEN_REUSE_DETECTED`).
+- **Atomic Single-Use Tokens**: `consumeEmailVerificationToken()` and `consumePasswordResetToken()` use conditional `updateMany` (`usedAt IS NULL AND expiresAt > now`) inside transactions, preventing concurrent double-consumption.
+- **Race-Safe Registration**: `AuthService.register()` handles PostgreSQL `P2002` unique violations and maps them to `409 EMAIL_EXISTS` without leaking database details.
+- **Email Delivery Resilience**: `AuthService` catches `MailAdapter` errors safely, logs only non-sensitive metadata (`userId`, error name), and preserves user recovery via `/auth/resend-verification` and `/auth/forgot-password`.
+
+- **Dedicated DB Roles & Audit-Log Hardening**: `app.current_scope` GUC was removed; privileged operations use dedicated roles (`auth_system_user`, `webhook_ingest_user`, `platform_admin_user`) enforced via `CURRENT_USER` in RLS policies. `app_user` can only insert `audit_logs` when `tenant_id = current_tenant_id` and `actor_user_id = current_user_id` (preventing cross-tenant, platform-level, or impersonated audit writes).
+
+- **Mandatory Runtime Role Enforcement**: API and worker processes require `APP_DATABASE_URL` (`app_user`) and never fall back to `DATABASE_URL` (which is reserved for migrations, seeding, and role provisioning). API also requires `AUTH_DATABASE_URL` (`auth_system_user`) for global authentication audit writes and verifies both effective PostgreSQL roles (`SELECT current_user`) before listening.

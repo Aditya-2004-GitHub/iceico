@@ -3,10 +3,12 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import type { Logger } from 'pino';
 import type { DependencyCheckResult } from '@whatsapp-saas/shared-types';
 import { getErrorMessage } from '@whatsapp-saas/shared-utils';
-import { PrismaClient } from './generated/prisma/client.js';
+import { PrismaClient, type Prisma } from './generated/prisma/client.js';
 
 export * from './generated/prisma/client.js';
 export { runSeed } from './seed.js';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface DatabaseServiceOptions {
   databaseUrl: string;
@@ -50,6 +52,19 @@ export class DatabaseService {
     this.logger?.info('PostgreSQL database connection established');
   }
 
+  async verifyRole(expectedRole: string): Promise<string> {
+    const rows = await this.client.$queryRaw<Array<{ current_user: string }>>`
+      SELECT current_user::text AS current_user
+    `;
+    const actualRole = rows[0]?.current_user;
+    if (actualRole !== expectedRole) {
+      throw new Error(
+        `Unexpected PostgreSQL role: expected '${expectedRole}', got '${actualRole ?? 'unknown'}'`,
+      );
+    }
+    return actualRole;
+  }
+
   async disconnect(): Promise<void> {
     await this.client.$disconnect();
     await this.pool.end();
@@ -69,6 +84,62 @@ export class DatabaseService {
         message: getErrorMessage(error),
       };
     }
+  }
+
+  /**
+   * Executes a callback inside a PostgreSQL transaction with transaction-local
+   * `app.current_tenant_id` set (`set_config(..., true)`), ensuring RLS policies
+   * apply strictly to this transaction and never leak across pooled connections.
+   */
+  async withTenantContext<T>(
+    tenantId: string,
+    fn: (tx: Prisma.TransactionClient) => Promise<T>,
+  ): Promise<T> {
+    if (!UUID_REGEX.test(tenantId)) {
+      throw new Error('Invalid tenantId UUID for RLS context');
+    }
+
+    return this.client.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true)`;
+      return fn(tx);
+    });
+  }
+
+  /**
+   * Establishes both transaction-local `app.current_tenant_id` and `app.current_user_id`
+   * for tenant membership verification and tenant-scoped user actions.
+   */
+  async withTenantAndUserContext<T>(
+    tenantId: string,
+    userId: string,
+    fn: (tx: Prisma.TransactionClient) => Promise<T>,
+  ): Promise<T> {
+    if (!UUID_REGEX.test(tenantId) || !UUID_REGEX.test(userId)) {
+      throw new Error('Invalid tenantId or userId UUID for RLS context');
+    }
+
+    return this.client.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT set_config('app.current_tenant_id', ${tenantId}, true), set_config('app.current_user_id', ${userId}, true)`;
+      return fn(tx);
+    });
+  }
+
+  /**
+   * Establishes transaction-local `app.current_user_id` for user-scoped queries
+   * (e.g., listing one's own tenant memberships during login/profile/switching).
+   */
+  async withUserContext<T>(
+    userId: string,
+    fn: (tx: Prisma.TransactionClient) => Promise<T>,
+  ): Promise<T> {
+    if (!UUID_REGEX.test(userId)) {
+      throw new Error('Invalid userId UUID for RLS context');
+    }
+
+    return this.client.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT set_config('app.current_user_id', ${userId}, true)`;
+      return fn(tx);
+    });
   }
 }
 

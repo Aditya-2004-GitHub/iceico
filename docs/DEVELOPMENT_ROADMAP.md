@@ -33,3 +33,9 @@ Each phase is executed as a dedicated, bounded engagement. A phase is **not comp
 4. Commit Prisma migrations to Git; never use `prisma db push` in production.
 5. Run lint, typecheck, unit/integration tests, and production builds; report exact results.
 6. Write `docs/phase-reports/PHASE-XX.md` and wait for approval before starting the next phase.
+
+---
+
+## Phase 3 Security Hardening Notes
+
+All future modules (Phases 4–12) that read or write RLS-protected tenant-owned tables **must** use `req.tenantDb.run((tx) => ...)` in API routes and `runWithWorkerTenantContext(db, tenantId, (tx) => ...)` in BullMQ workers, connected as the restricted `app_user` role (`APP_DATABASE_URL`).

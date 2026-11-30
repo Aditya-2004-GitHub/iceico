@@ -99,3 +99,45 @@
   - `campaigns(tenant_id, status, scheduled_at)` and `campaign_recipients(tenant_id, campaign_id, status)`
   - `webhook_events(provider, event_key)` and `webhook_deliveries(status, next_attempt_at)`
 - **Lifecycle & Privacy**: Media binaries live in private S3 storage (only object keys/metadata in PostgreSQL). Retention windows for message bodies, webhook payloads, and exports will be configurable per plan and legal policy.
+
+### 2.7 Authentication & Sessions (Phase 3 — 2 tables, 30 total)
+
+| Table         | Key Columns                                                                                                                                               | Purpose & Constraints                             |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| `sessions`    | `id`, `user_id`, `active_tenant_id`, `family_id`, `refresh_token_hash` (unique), `replaced_by_session_id`, `last_activity_at`, `expires_at`, `revoked_at` | Rotating refresh sessions & token reuse detection |
+| `auth_tokens` | `id`, `user_id`, `type` (`EMAIL_VERIFICATION` \| `PASSWORD_RESET`), `token_hash` (unique), `expires_at`, `used_at`                                        | Single-use hashed verification/reset tokens       |
+
+- **Row-Level Security (Phase 3)**: `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY` enforced on all **20** strictly tenant-owned tables plus **4** hybrid/ingestion tables (`roles`, `role_permissions`, `audit_logs`, `webhook_events`) = **24 RLS-protected tables**.
+
+---
+
+## 5. Privileged Role Separation, Triggers & Concurrency (`20261130110000_privileged_roles_and_concurrency_rls`)
+
+- **Dedicated Least-Privilege Roles**: `app_user` (tenant runtime), `auth_system_user` (global auth audit `INSERT` only), `webhook_ingest_user` (`webhook_events` + asset lookup), `platform_admin_user` (platform administration). RLS policies check PostgreSQL's unforgeable `CURRENT_USER` rather than a custom GUC.
+- **Cross-Tenant Role Concurrency Strategy**: `enforce_membership_role_tenant()` acquires a `FOR SHARE` row lock on `roles` (`SELECT ... FROM roles WHERE id = NEW.role_id FOR SHARE`), serializing concurrent membership insertions against `UPDATE roles` (`prevent_role_tenant_reassignment_violation()`).
+- **Least-Privilege Grants**: `audit_logs` is append-only (`UPDATE`/`DELETE` revoked from all runtime roles); `plans` and `permissions` are read-only for `app_user`.
+
+### 2.7 Authentication & Sessions (Phase 3 — 2 tables, 30 total)
+
+| Table         | Key Columns                                                                                                                                               | Purpose & Constraints                             |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| `sessions`    | `id`, `user_id`, `active_tenant_id`, `family_id`, `refresh_token_hash` (unique), `replaced_by_session_id`, `last_activity_at`, `expires_at`, `revoked_at` | Rotating refresh sessions & token reuse detection |
+| `auth_tokens` | `id`, `user_id`, `type` (`EMAIL_VERIFICATION` \| `PASSWORD_RESET`), `token_hash` (unique), `expires_at`, `used_at`                                        | Single-use hashed verification/reset tokens       |
+
+- **Row-Level Security (Phase 3)**: `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY` enforced on all **20** strictly tenant-owned tables plus **4** hybrid/ingestion tables (`roles`, `role_permissions`, `audit_logs`, `webhook_events`) = **24 RLS-protected tables**.
+
+---
+
+## 5. Privileged Role Separation, Triggers & Concurrency (`20261130110000_privileged_roles_and_concurrency_rls`)
+
+- **Dedicated Least-Privilege Roles**: `app_user` (tenant runtime), `auth_system_user` (global auth audit `INSERT` only), `webhook_ingest_user` (`webhook_events` + asset lookup), `platform_admin_user` (platform administration). RLS policies check PostgreSQL's unforgeable `CURRENT_USER` rather than a custom GUC.
+- **Cross-Tenant Role Concurrency Strategy**: `enforce_membership_role_tenant()` acquires a `FOR SHARE` row lock on `roles` (`SELECT ... FROM roles WHERE id = NEW.role_id FOR SHARE`), serializing concurrent membership insertions against `UPDATE roles` (`prevent_role_tenant_reassignment_violation()`).
+- **Least-Privilege Grants**: `audit_logs` is append-only (`UPDATE`/`DELETE` revoked from all runtime roles); `plans` and `permissions` are read-only for `app_user`.
+
+---
+
+## 5. Complete RLS, Trigger & Least-Privilege Grants (`20261130101000_complete_rls_and_rbac_integrity`)
+
+- **Cross-Tenant Role Integrity**: PostgreSQL triggers `trg_enforce_membership_role_tenant` and `trg_prevent_role_tenant_reassignment` enforce that `tenant_memberships.role_id` can only reference a role belonging to the same `tenant_id` or a global `is_system = true` role (`tenant_id IS NULL`).
+- **RLS Coverage**: `ENABLE + FORCE ROW LEVEL SECURITY` now covers **24 tables** (all 19 business tables + `tenant_memberships`, `roles`, `role_permissions`, `audit_logs`, and `webhook_events`).
+- **Least-Privilege Grants**: `app_user` has `UPDATE`/`DELETE` revoked on `audit_logs`, `INSERT`/`UPDATE`/`DELETE` revoked on `plans` and `permissions`, and `DELETE` revoked on `webhook_events`.

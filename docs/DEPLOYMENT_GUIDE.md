@@ -25,7 +25,7 @@
 ## 3. Standard Release Sequence
 
 1. **Build & Verify in CI**: GitHub Actions runs lint, TypeScript checks, unit/integration tests, security/dependency scans, and immutable container/static builds.
-2. **Database Migrations**: Run backward-compatible Prisma migrations (`npm run db:migrate:deploy` / `prisma migrate deploy`) **before** rolling out code that depends on new columns. Inspect status with `prisma migrate status`. Use expand-and-contract for breaking schema changes. If a migration fails mid-apply, inspect `_prisma_migrations`, fix the underlying issue, and use `prisma migrate resolve --rolled-back <name>` or `--applied <name>` rather than resetting production data.
+2. **Database Migrations & Runtime Roles**: Run backward-compatible Prisma migrations (`npm run db:migrate:deploy` / `prisma migrate deploy`) using the schema-owner `DATABASE_URL` **before** rolling out code. Runtime API and worker processes connect via `APP_DATABASE_URL` (`app_user`, `NOBYPASSRLS`) so PostgreSQL RLS is enforced. Rotate `app_user` password and `ACCESS_TOKEN_SECRET` via your secrets manager in production, and set `COOKIE_SECURE=true` over HTTPS. Inspect status with `prisma migrate status`. Use expand-and-contract for breaking schema changes. If a migration fails mid-apply, inspect `_prisma_migrations`, fix the underlying issue, and use `prisma migrate resolve --rolled-back <name>` or `--applied <name>` rather than resetting production data.
 3. **API & Worker Rollout**: Deploy API replicas and BullMQ worker processes with compatible job payload schemas.
 4. **Frontend Rollout**: Deploy Angular static bundle to CDN/static host.
 5. **Smoke Verification**: Verify `/health/live`, `/health/ready`, Meta webhook verification, login, and queue processing.
@@ -50,3 +50,10 @@ Startup validation (Zod) must fail fast if required variables are missing. Never
 - **PostgreSQL**: Automated daily encrypted backups + Point-in-Time Recovery (PITR). Quarterly restore drills are mandatory.
 - **Object Storage**: Bucket versioning and lifecycle retention policies.
 - **Observability**: Structured JSON logs, error tracking (Sentry), OpenTelemetry metrics, and alerts on Meta auth failures, webhook signature failures, queue backlog, failed job spikes, and DB saturation.
+
+### Production Runtime Database Connections
+
+- `DATABASE_URL`: Schema-owner/migration connection (CI/release migration job & `db:provision-app-user` only).
+- `APP_DATABASE_URL`: Mandatory runtime connection for API and worker (`app_user`, `NOBYPASSRLS`).
+- `AUTH_DATABASE_URL`: Mandatory API runtime connection for global auth audit writes (`auth_system_user`).
+- `INGEST_DATABASE_URL` / `PLATFORM_ADMIN_DATABASE_URL`: Reserved for dedicated webhook ingestion and platform administration services when implemented.
