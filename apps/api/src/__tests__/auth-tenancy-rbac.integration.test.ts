@@ -103,6 +103,7 @@ describe('Auth, Sessions, Multi-Tenancy & RBAC Integration', () => {
     LOG_LEVEL: 'silent',
     APP_DATABASE_URL: appUrl,
     AUTH_DATABASE_URL: authUrl,
+    PLATFORM_ADMIN_DATABASE_URL: platformAdminUrl,
     ACCESS_TOKEN_SECRET: 'test_only_access_token_secret_at_least_32_chars',
     AUTH_RATE_LIMIT_MAX_REQUESTS: '1000',
     RATE_LIMIT_MAX_REQUESTS: '1000',
@@ -571,6 +572,7 @@ describe('Auth, Sessions, Multi-Tenancy & RBAC Integration', () => {
       NODE_ENV: 'production',
       APP_DATABASE_URL: appUrl,
       AUTH_DATABASE_URL: authUrl,
+      PLATFORM_ADMIN_DATABASE_URL: platformAdminUrl,
       ACCESS_TOKEN_SECRET: 'prod_secret_that_is_at_least_32_characters_long',
     });
     expect(prodEnv.cookieSecure).toBe(true);

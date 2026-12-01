@@ -74,3 +74,16 @@ Security controls (authentication, RBAC, tenant isolation, Zod validation, webho
 - **Dedicated DB Roles & Audit-Log Hardening**: `app.current_scope` GUC was removed; privileged operations use dedicated roles (`auth_system_user`, `webhook_ingest_user`, `platform_admin_user`) enforced via `CURRENT_USER` in RLS policies. `app_user` can only insert `audit_logs` when `tenant_id = current_tenant_id` and `actor_user_id = current_user_id` (preventing cross-tenant, platform-level, or impersonated audit writes).
 
 - **Mandatory Runtime Role Enforcement**: API and worker processes require `APP_DATABASE_URL` (`app_user`) and never fall back to `DATABASE_URL` (which is reserved for migrations, seeding, and role provisioning). API also requires `AUTH_DATABASE_URL` (`auth_system_user`) for global authentication audit writes and verifies both effective PostgreSQL roles (`SELECT current_user`) before listening.
+
+---
+
+## 6. Phase 4 Platform Admin Security Controls
+
+- **Per-Tenant Serialization for Owner Protection**: `PlatformAdminRepository.updateMembershipStatus()` and `removeMembership()` acquire a PostgreSQL row-level exclusive lock on the target tenant (`SELECT id FROM "tenants" WHERE id = $1::uuid FOR UPDATE`) inside `$transaction` before checking active `Tenant Owner` counts and executing conditional `updateMany`/`deleteMany`. This prevents concurrent requests from suspending or deleting the final two active owners simultaneously.
+- **Verified `platform_admin_user` Least-Privilege Boundary**:
+  - Created with `LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`; owns `0` tables in schema `public`.
+  - Granted `SELECT, INSERT, UPDATE, DELETE` on `public` tables and `USAGE, SELECT` on `public` sequences, with `UPDATE, DELETE` explicitly revoked on `audit_logs` (append-only).
+  - Cannot `SET ROLE` to `app_user`, `auth_system_user`, or `webhook_ingest_user`; neither `app_user` nor `auth_system_user` can `SET ROLE platform_admin_user`.
+  - Reads `subscriptions` and `usage_records` exclusively inside `platformAdminDb.withTenantContext(tenantId, ...)` (`set_config('app.current_tenant_id', ..., true)`), preserving transaction-local RLS on all 19 tenant business tables.
+- **Fail-Closed Startup & Availability Trade-off**: API startup requires `PLATFORM_ADMIN_DATABASE_URL` and verifies `platform_admin_user` before listening (`apps/api/src/server.ts`). Failure to connect to `platform_admin_user` prevents the entire API from starting (fail-closed). If future high-availability requirements demand isolating tenant traffic from admin DB outages, `/api/v1/platform-admin` should be deployed as a separate API process/service (`admin.example.com`).
+- **CSRF, Cookie & CORS Verification**: `wa_access` and `wa_refresh` are `HttpOnly`; `wa_csrf` is intentionally readable by JavaScript for Angular's `credentialsCsrfInterceptor` to send `X-CSRF-Token`, validated via constant-time comparison in `requireCsrf`; `Cookie` `Secure` is enforced in production (`NODE_ENV=production`); `cors` rejects unauthorized origins.

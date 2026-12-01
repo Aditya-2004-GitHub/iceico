@@ -14,6 +14,7 @@ import { checkPostgresReadiness } from '../infrastructure/postgres.js';
 import { checkRedisReadiness } from '../infrastructure/redis.js';
 import { createAuthRouter } from '../modules/auth/auth.routes.js';
 import { createTenantsRouter } from '../modules/tenants/tenants.routes.js';
+import { createPlatformAdminRouter } from '../modules/platform-admin/platform-admin.routes.js';
 
 export interface ReadinessChecker {
   checkPostgres: (url: string | undefined) => Promise<DependencyCheckResult>;
@@ -40,6 +41,7 @@ export function createV1Router(
   logger?: AppLogger,
   db?: DatabaseService,
   authAuditDb?: DatabaseService,
+  platformAdminDb?: DatabaseService,
 ): Router {
   const router = Router();
 
@@ -87,6 +89,9 @@ export function createV1Router(
   if (prisma && mailAdapter) {
     router.use('/auth', createAuthRouter(prisma, mailAdapter, env, logger, db, authAuditDb));
     router.use('/tenants', createTenantsRouter(prisma, env, db));
+  }
+  if (prisma && platformAdminDb) {
+    router.use('/platform-admin', createPlatformAdminRouter(prisma, env, platformAdminDb));
   }
 
   return router;

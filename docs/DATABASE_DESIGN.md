@@ -141,3 +141,12 @@
 - **Cross-Tenant Role Integrity**: PostgreSQL triggers `trg_enforce_membership_role_tenant` and `trg_prevent_role_tenant_reassignment` enforce that `tenant_memberships.role_id` can only reference a role belonging to the same `tenant_id` or a global `is_system = true` role (`tenant_id IS NULL`).
 - **RLS Coverage**: `ENABLE + FORCE ROW LEVEL SECURITY` now covers **24 tables** (all 19 business tables + `tenant_memberships`, `roles`, `role_permissions`, `audit_logs`, and `webhook_events`).
 - **Least-Privilege Grants**: `app_user` has `UPDATE`/`DELETE` revoked on `audit_logs`, `INSERT`/`UPDATE`/`DELETE` revoked on `plans` and `permissions`, and `DELETE` revoked on `webhook_events`.
+
+---
+
+## 6. Phase 4 `platform_admin_user` Verification & Owner Concurrency
+
+- **`platform_admin_user` Role Attributes**: Verified via PostgreSQL `pg_roles` (`rolsuper = false`, `rolbypassrls = false`, `rolcreatedb = false`, `rolcreaterole = false`, `rolcanlogin = true`) and `pg_tables` (`0` owned tables).
+- **Verified Table Grants**: `SELECT, INSERT, UPDATE, DELETE` on `public` tables (`audit_logs` restricted to `SELECT, INSERT` only; `UPDATE`/`DELETE` revoked).
+- **RLS Scope**: `CURRENT_USER = 'platform_admin_user'` is permitted in RLS policies on `tenant_memberships`, `roles`, `role_permissions`, `audit_logs`, and `webhook_events`. The 19 tenant business tables (including `subscriptions` and `usage_records`) remain gated strictly by `app.current_tenant_id`, requiring `platformAdminDb.withTenantContext(tenantId, ...)` for transaction-local reads.
+- **Tenant Owner Concurrency Locking**: `PlatformAdminRepository` serializes tenant status and membership mutations per tenant using `SELECT id FROM "tenants" WHERE id = $1::uuid FOR UPDATE` inside `$transaction`.

@@ -492,4 +492,335 @@ describe('PostgreSQL Row-Level Security (RLS), Privileged Roles & Concurrency In
       where: { id: { in: [unassignedEvent.id, assignedEvent.id] } },
     });
   });
+
+  it('verifies platform_admin_user PostgreSQL attributes, table ownership, grants, role-switching boundaries, and audit_logs immutability', async () => {
+    const roleRows = await adminDb.client.$queryRaw<
+      Array<{
+        rolsuper: boolean;
+        rolbypassrls: boolean;
+        rolcreatedb: boolean;
+        rolcreaterole: boolean;
+        rolcanlogin: boolean;
+      }>
+    >`
+      SELECT rolsuper, rolbypassrls, rolcreatedb, rolcreaterole, rolcanlogin
+      FROM pg_roles
+      WHERE rolname = 'platform_admin_user'
+    `;
+    expect(roleRows).toEqual([
+      {
+        rolsuper: false,
+        rolbypassrls: false,
+        rolcreatedb: false,
+        rolcreaterole: false,
+        rolcanlogin: true,
+      },
+    ]);
+
+    const ownedTables = await adminDb.client.$queryRaw<Array<{ tablename: string }>>`
+      SELECT tablename
+      FROM pg_tables
+      WHERE schemaname = 'public' AND tableowner = 'platform_admin_user'
+    `;
+    expect(ownedTables).toHaveLength(0);
+
+    const allAdminGrants = await adminDb.client.$queryRaw<
+      Array<{ table_name: string; privileges: string }>
+    >`
+      SELECT table_name, string_agg(privilege_type, ',' ORDER BY privilege_type) AS privileges
+      FROM information_schema.role_table_grants
+      WHERE grantee = 'platform_admin_user' AND table_schema = 'public'
+      GROUP BY table_name
+      ORDER BY table_name
+    `;
+    expect(allAdminGrants).toEqual([
+      { table_name: 'audit_logs', privileges: 'INSERT,SELECT' },
+      { table_name: 'plans', privileges: 'SELECT' },
+      { table_name: 'roles', privileges: 'SELECT' },
+      { table_name: 'subscriptions', privileges: 'SELECT' },
+      { table_name: 'tenant_memberships', privileges: 'DELETE,SELECT' },
+      { table_name: 'usage_records', privileges: 'SELECT' },
+    ]);
+
+    const columnGrants = await adminDb.client.$queryRaw<
+      Array<{ table_name: string; privilege_type: string; columns: string }>
+    >`
+      SELECT table_name,
+             privilege_type,
+             string_agg(column_name, ',' ORDER BY column_name) AS columns
+      FROM information_schema.column_privileges
+      WHERE grantee = 'platform_admin_user'
+        AND table_schema = 'public'
+        AND table_name IN ('users', 'tenants', 'tenant_memberships')
+      GROUP BY table_name, privilege_type
+      ORDER BY table_name, privilege_type
+    `;
+    expect(columnGrants).toEqual([
+      {
+        table_name: 'tenant_memberships',
+        privilege_type: 'SELECT',
+        columns: 'created_at,id,role_id,status,tenant_id,updated_at,user_id',
+      },
+      {
+        table_name: 'tenant_memberships',
+        privilege_type: 'UPDATE',
+        columns: 'status,updated_at',
+      },
+      {
+        table_name: 'tenants',
+        privilege_type: 'SELECT',
+        columns: 'created_at,deleted_at,id,name,plan_id,slug,status,timezone,updated_at',
+      },
+      {
+        table_name: 'tenants',
+        privilege_type: 'UPDATE',
+        columns: 'status,updated_at',
+      },
+      {
+        table_name: 'users',
+        privilege_type: 'SELECT',
+        columns: 'email,id,is_platform_admin,name,status',
+      },
+    ]);
+
+    const seqGrants = await adminDb.client.$queryRaw<Array<{ object_name: string }>>`
+      SELECT object_name
+      FROM information_schema.role_usage_grants
+      WHERE grantee = 'platform_admin_user' AND object_schema = 'public'
+    `;
+    expect(seqGrants).toHaveLength(0);
+
+    const adminDefaultAcls = await adminDb.client.$queryRaw<Array<{ defaclacl: string }>>`
+      SELECT defaclacl::text AS defaclacl
+      FROM pg_default_acl
+      WHERE defaclacl::text LIKE '%platform_admin_user%'
+    `;
+    expect(adminDefaultAcls).toHaveLength(0);
+
+    // Negative privilege tests: secrets, sessions, non-Phase-4 tables, and disallowed mutations
+    for (const deniedTable of [
+      'auth_tokens',
+      'sessions',
+      'api_keys',
+      'messages',
+      'whatsapp_business_accounts',
+      '_prisma_migrations',
+    ]) {
+      await expect(
+        platformAdminDb.client.$queryRawUnsafe(`SELECT 1 FROM "${deniedTable}" LIMIT 1`),
+      ).rejects.toThrow(/permission denied/i);
+    }
+
+    await expect(
+      platformAdminDb.client.$executeRawUnsafe(
+        `DELETE FROM "tenants" WHERE slug = 'nonexistent-${suffix}'`,
+      ),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
+      platformAdminDb.client.$executeRawUnsafe(
+        `UPDATE "users" SET name = 'Tampered' WHERE email = 'nonexistent-${suffix}@example.com'`,
+      ),
+    ).rejects.toThrow(/permission denied/i);
+
+    // Column-level negative tests: secret/disallowed columns cannot be read or updated
+    await expect(
+      platformAdminDb.client.$queryRawUnsafe(`SELECT password_hash FROM "users" LIMIT 1`),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
+      platformAdminDb.client.$queryRawUnsafe(`SELECT settings_json FROM "tenants" LIMIT 1`),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
+      platformAdminDb.client.$executeRawUnsafe(
+        `UPDATE "tenants" SET name = 'Tampered' WHERE slug = 'nonexistent-${suffix}'`,
+      ),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
+      platformAdminDb.client.$executeRawUnsafe(
+        `UPDATE "tenants" SET slug = 'tampered' WHERE slug = 'nonexistent-${suffix}'`,
+      ),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
+      platformAdminDb.client.$executeRawUnsafe(
+        `UPDATE "tenant_memberships" SET role_id = id WHERE id = '00000000-0000-0000-0000-000000000000'::uuid`,
+      ),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
+      platformAdminDb.client.$executeRawUnsafe(
+        `UPDATE "tenant_memberships" SET tenant_id = id WHERE id = '00000000-0000-0000-0000-000000000000'::uuid`,
+      ),
+    ).rejects.toThrow(/permission denied/i);
+
+    // Role-switching boundaries
+    await expect(platformAdminDb.client.$executeRawUnsafe('SET ROLE app_user')).rejects.toThrow(
+      /permission denied/i,
+    );
+    await expect(
+      platformAdminDb.client.$executeRawUnsafe('SET ROLE auth_system_user'),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
+      platformAdminDb.client.$executeRawUnsafe('SET ROLE webhook_ingest_user'),
+    ).rejects.toThrow(/permission denied/i);
+
+    await expect(appDb.client.$executeRawUnsafe('SET ROLE platform_admin_user')).rejects.toThrow(
+      /permission denied/i,
+    );
+    await expect(
+      authAuditDb.client.$executeRawUnsafe('SET ROLE platform_admin_user'),
+    ).rejects.toThrow(/permission denied/i);
+
+    // audit_logs UPDATE and DELETE remain prohibited for platform_admin_user
+    await expect(
+      platformAdminDb.client.$executeRawUnsafe(
+        `UPDATE "audit_logs" SET action = 'tampered' WHERE action = 'nonexistent_${suffix}'`,
+      ),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
+      platformAdminDb.client.$executeRawUnsafe(
+        `DELETE FROM "audit_logs" WHERE action = 'nonexistent_${suffix}'`,
+      ),
+    ).rejects.toThrow(/permission denied/i);
+  });
+
+  it('verifies platform_admin_user withTenantContext() transaction-local isolation on subscriptions and usage_records', async () => {
+    const tenantA = await adminDb.client.tenant.create({
+      data: { name: `Platform Sub A ${suffix}`, slug: `psub-a-${suffix}` },
+    });
+    const tenantB = await adminDb.client.tenant.create({
+      data: { name: `Platform Sub B ${suffix}`, slug: `psub-b-${suffix}` },
+    });
+    createdTenantIds.push(tenantA.id, tenantB.id);
+
+    const plan = await adminDb.client.plan.create({
+      data: {
+        code: `plan-${suffix}`,
+        name: `Plan ${suffix}`,
+        priceCents: 1999,
+        currency: 'USD',
+      },
+    });
+
+    const now = new Date();
+    const nextMonth = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+    await Promise.all([
+      adminDb.client.subscription.create({
+        data: {
+          tenantId: tenantA.id,
+          planId: plan.id,
+          provider: 'stripe',
+          status: 'ACTIVE',
+          periodStart: now,
+          periodEnd: nextMonth,
+        },
+      }),
+      adminDb.client.subscription.create({
+        data: {
+          tenantId: tenantB.id,
+          planId: plan.id,
+          provider: 'stripe',
+          status: 'ACTIVE',
+          periodStart: now,
+          periodEnd: nextMonth,
+        },
+      }),
+      adminDb.client.usageRecord.create({
+        data: {
+          tenantId: tenantA.id,
+          metric: `messages_sent_${suffix}`,
+          quantity: 120,
+          periodStart: now,
+        },
+      }),
+      adminDb.client.usageRecord.create({
+        data: {
+          tenantId: tenantB.id,
+          metric: `messages_sent_${suffix}`,
+          quantity: 450,
+          periodStart: now,
+        },
+      }),
+    ]);
+
+    // Without tenant context, platform_admin_user sees 0 rows on tenant-owned business tables
+    expect(
+      await platformAdminDb.client.subscription.findMany({
+        where: { tenantId: { in: [tenantA.id, tenantB.id] } },
+      }),
+    ).toHaveLength(0);
+    expect(
+      await platformAdminDb.client.usageRecord.findMany({
+        where: { tenantId: { in: [tenantA.id, tenantB.id] } },
+      }),
+    ).toHaveLength(0);
+
+    // Inside withTenantContext(tenantA.id), only Tenant A rows are visible
+    const tenantAResult = await platformAdminDb.withTenantContext(tenantA.id, async (tx) => {
+      const subs = await tx.subscription.findMany({
+        where: { tenantId: { in: [tenantA.id, tenantB.id] } },
+      });
+      const usage = await tx.usageRecord.findMany({
+        where: { tenantId: { in: [tenantA.id, tenantB.id] } },
+      });
+      return { subs, usage };
+    });
+
+    expect(tenantAResult.subs).toHaveLength(1);
+    expect(tenantAResult.subs[0]?.tenantId).toBe(tenantA.id);
+    expect(tenantAResult.usage).toHaveLength(1);
+    expect(tenantAResult.usage[0]?.tenantId).toBe(tenantA.id);
+    expect(tenantAResult.usage[0]?.quantity).toBe(120);
+
+    // After transaction completes, tenant context does not leak on pooled connections
+    const leakedSetting = await platformAdminDb.client.$queryRaw<Array<{ val: string | null }>>`
+      SELECT NULLIF(current_setting('app.current_tenant_id', true), '') AS val
+    `;
+    expect(leakedSetting[0]?.val).toBeNull();
+    expect(
+      await platformAdminDb.client.subscription.findMany({
+        where: { tenantId: { in: [tenantA.id, tenantB.id] } },
+      }),
+    ).toHaveLength(0);
+
+    // Cleanup plan
+    await adminDb.client.subscription.deleteMany({
+      where: { tenantId: { in: [tenantA.id, tenantB.id] } },
+    });
+    await adminDb.client.plan.delete({ where: { id: plan.id } });
+  });
+
+  it('verifies platform_admin_user non-deleted user count query succeeds without users.deleted_at grant', async () => {
+    const activeUser = await adminDb.client.user.create({
+      data: {
+        email: `count-active-${suffix}@example.com`,
+        passwordHash: 'x',
+        name: 'Active Count User',
+        status: 'ACTIVE',
+      },
+    });
+    const deletedUser = await adminDb.client.user.create({
+      data: {
+        email: `count-deleted-${suffix}@example.com`,
+        passwordHash: 'x',
+        name: 'Deleted Count User',
+        status: 'DELETED',
+        deletedAt: new Date(),
+      },
+    });
+    createdUserIds.push(activeUser.id, deletedUser.id);
+
+    const nonDeletedCount = await platformAdminDb.client.user.count({
+      where: { status: { not: 'DELETED' } },
+    });
+    const scopedNonDeletedCount = await platformAdminDb.client.user.count({
+      where: {
+        id: { in: [activeUser.id, deletedUser.id] },
+        status: { not: 'DELETED' },
+      },
+    });
+    expect(nonDeletedCount).toBeGreaterThanOrEqual(1);
+    expect(scopedNonDeletedCount).toBe(1);
+
+    await expect(
+      platformAdminDb.client.$queryRawUnsafe(`SELECT deleted_at FROM "users" LIMIT 1`),
+    ).rejects.toThrow(/permission denied/i);
+  });
 });

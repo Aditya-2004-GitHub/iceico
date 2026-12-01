@@ -1,4 +1,4 @@
-import type { WebEnvironment } from './environment';
+import type { WebEnvironment } from './environment.types';
 
 export const environment: WebEnvironment = {
   production: false,

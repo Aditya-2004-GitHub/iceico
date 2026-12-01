@@ -13,6 +13,7 @@ const baseEnv = parseApiEnv({
   CORS_ALLOWED_ORIGINS: 'http://localhost:4200',
   APP_DATABASE_URL: 'postgresql://app_user:test@localhost:5433/test',
   AUTH_DATABASE_URL: 'postgresql://auth_system_user:test@localhost:5433/test',
+  PLATFORM_ADMIN_DATABASE_URL: 'postgresql://platform_admin_user:test@localhost:5433/test',
 });
 
 const silentLogger = createLogger('silent', 'api-test');
@@ -81,6 +82,7 @@ describe('API Foundation', () => {
       ACCESS_TOKEN_SECRET: 'prod_test_secret_that_is_at_least_32_characters',
       APP_DATABASE_URL: 'postgresql://app_user:test@localhost:5433/test',
       AUTH_DATABASE_URL: 'postgresql://auth_system_user:test@localhost:5433/test',
+      PLATFORM_ADMIN_DATABASE_URL: 'postgresql://platform_admin_user:test@localhost:5433/test',
     });
     expect(prodEnv.NODE_ENV).toBe('production');
     expect(prodEnv.cookieSecure).toBe(true);
@@ -90,6 +92,7 @@ describe('API Foundation', () => {
         NODE_ENV: 'production',
         APP_DATABASE_URL: 'postgresql://app_user:test@localhost:5433/test',
         AUTH_DATABASE_URL: 'postgresql://auth_system_user:test@localhost:5433/test',
+        PLATFORM_ADMIN_DATABASE_URL: 'postgresql://platform_admin_user:test@localhost:5433/test',
       }),
     ).toThrow('ACCESS_TOKEN_SECRET must be explicitly configured in production');
 
@@ -97,6 +100,7 @@ describe('API Foundation', () => {
       parseApiEnv({
         NODE_ENV: 'test',
         AUTH_DATABASE_URL: 'postgresql://auth_system_user:test@localhost:5433/test',
+        PLATFORM_ADMIN_DATABASE_URL: 'postgresql://platform_admin_user:test@localhost:5433/test',
       }),
     ).toThrow('Invalid API environment configuration');
 
@@ -104,6 +108,15 @@ describe('API Foundation', () => {
       parseApiEnv({
         NODE_ENV: 'test',
         APP_DATABASE_URL: 'postgresql://app_user:test@localhost:5433/test',
+        PLATFORM_ADMIN_DATABASE_URL: 'postgresql://platform_admin_user:test@localhost:5433/test',
+      }),
+    ).toThrow('Invalid API environment configuration');
+
+    expect(() =>
+      parseApiEnv({
+        NODE_ENV: 'test',
+        APP_DATABASE_URL: 'postgresql://app_user:test@localhost:5433/test',
+        AUTH_DATABASE_URL: 'postgresql://auth_system_user:test@localhost:5433/test',
       }),
     ).toThrow('Invalid API environment configuration');
 

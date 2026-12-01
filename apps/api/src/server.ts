@@ -15,11 +15,18 @@ async function bootstrap(): Promise<void> {
     logger,
     maxPoolSize: 3,
   });
+  const platformAdminDb = createDatabaseService({
+    databaseUrl: env.PLATFORM_ADMIN_DATABASE_URL,
+    logger,
+    maxPoolSize: 3,
+  });
 
   await db.connect();
   await db.verifyRole('app_user');
   await authAuditDb.connect();
   await authAuditDb.verifyRole('auth_system_user');
+  await platformAdminDb.connect();
+  await platformAdminDb.verifyRole('platform_admin_user');
 
   const app = createApp({
     env,
@@ -27,6 +34,7 @@ async function bootstrap(): Promise<void> {
     prisma: db.client,
     db,
     authAuditDb,
+    platformAdminDb,
     readinessChecker: {
       checkPostgres: () => db.checkHealth(),
       checkRedis: (url) => checkRedisReadiness(url),
@@ -55,7 +63,7 @@ async function bootstrap(): Promise<void> {
         process.exit(1);
       }
 
-      Promise.all([db.disconnect(), authAuditDb.disconnect()])
+      Promise.all([db.disconnect(), authAuditDb.disconnect(), platformAdminDb.disconnect()])
         .then(() => {
           logger.info('HTTP server and databases closed cleanly');
           process.exit(0);

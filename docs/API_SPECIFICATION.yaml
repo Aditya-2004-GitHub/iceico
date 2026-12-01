@@ -98,6 +98,85 @@ paths:
           schema:
             type: string
             format: uuid
+  /platform-admin/overview:
+    get:
+      summary: Get platform-wide tenant and user overview metrics (platform admin only)
+      responses:
+        '200':
+          description: Overview metrics returned
+        '401':
+          description: Authentication required
+        '403':
+          description: Platform administrator access required
+  /platform-admin/tenants:
+    get:
+      summary: List tenants with pagination, search, status filter, and sorting (platform admin only)
+      responses:
+        '200':
+          description: Paginated tenant list returned
+  /platform-admin/tenants/{tenantId}:
+    get:
+      summary: Get safe tenant details, membership summary, and subscription/usage summary (platform admin only)
+      parameters:
+        - name: tenantId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Tenant details returned
+        '404':
+          description: Tenant not found
+  /platform-admin/tenants/{tenantId}/status:
+    patch:
+      summary: Suspend or reactivate a tenant with mandatory audit reason (requires CSRF)
+      parameters:
+        - name: tenantId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Tenant status updated and audit log recorded
+        '409':
+          description: Invalid or concurrent lifecycle transition
+  /platform-admin/tenants/{tenantId}/memberships:
+    get:
+      summary: List memberships for a tenant with pagination and status filter (platform admin only)
+      parameters:
+        - name: tenantId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Paginated memberships returned
+  /platform-admin/tenants/{tenantId}/memberships/{membershipId}/status:
+    patch:
+      summary: Suspend or reactivate a tenant membership with mandatory audit reason (requires CSRF)
+      responses:
+        '200':
+          description: Membership status updated
+        '403':
+          description: Self-privilege modification forbidden
+        '409':
+          description: Final active Tenant Owner protected or invalid transition
+  /platform-admin/tenants/{tenantId}/memberships/{membershipId}:
+    delete:
+      summary: Remove a tenant membership with mandatory audit reason (requires CSRF)
+      responses:
+        '200':
+          description: Membership removed
+        '403':
+          description: Self-privilege modification forbidden
+        '409':
+          description: Final active Tenant Owner protected
       responses:
         '200':
           description: Session revoked

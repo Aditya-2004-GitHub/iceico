@@ -25,5 +25,7 @@ declare module 'express-serve-static-core' {
     auth?: AuthenticatedUserContext;
     tenant?: TenantRequestContext;
     tenantDb?: TenantDatabaseRunner;
+    validatedQuery?: unknown;
+    validatedParams?: unknown;
   }
 }

@@ -1,7 +1,4 @@
-export interface WebEnvironment {
-  production: boolean;
-  apiBaseUrl: string;
-}
+import type { WebEnvironment } from './environment.types';
 
 export const environment: WebEnvironment = {
   production: true,

@@ -11,8 +11,10 @@ export const apiEnvSchema = z.object({
   BODY_LIMIT: z.string().default('1mb'),
   APP_DATABASE_URL: z.string().min(1, 'APP_DATABASE_URL is required for API runtime'),
   AUTH_DATABASE_URL: z.string().min(1, 'AUTH_DATABASE_URL is required for global auth audits'),
+  PLATFORM_ADMIN_DATABASE_URL: z
+    .string()
+    .min(1, 'PLATFORM_ADMIN_DATABASE_URL is required for platform admin operations'),
   INGEST_DATABASE_URL: z.string().optional(),
-  PLATFORM_ADMIN_DATABASE_URL: z.string().optional(),
   REDIS_URL: z.string().optional(),
   ACCESS_TOKEN_SECRET: z
     .string()

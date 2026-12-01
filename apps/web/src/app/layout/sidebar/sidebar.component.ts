@@ -1,5 +1,6 @@
-import { Component, input } from '@angular/core';
+import { Component, inject, input } from '@angular/core';
 import { RouterLink, RouterLinkActive } from '@angular/router';
+import { AuthService } from '../../core/services/auth.service';
 
 @Component({
   selector: 'app-sidebar',
@@ -20,6 +21,33 @@ import { RouterLink, RouterLinkActive } from '@angular/router';
           </a>
         </li>
       </ul>
+
+      @if (authService.user()?.isPlatformAdmin) {
+        <div class="small text-uppercase text-secondary fw-semibold mt-4 mb-2">Platform Admin</div>
+        <ul class="nav nav-pills flex-column gap-1">
+          <li class="nav-item">
+            <a
+              class="nav-link text-white"
+              routerLink="/platform-admin"
+              routerLinkActive="active bg-success"
+              [routerLinkActiveOptions]="{ exact: true }"
+            >
+              <i class="fa-solid fa-shield-halved me-2"></i>
+              Overview
+            </a>
+          </li>
+          <li class="nav-item">
+            <a
+              class="nav-link text-white"
+              routerLink="/platform-admin/tenants"
+              routerLinkActive="active bg-success"
+            >
+              <i class="fa-solid fa-building me-2"></i>
+              Tenants
+            </a>
+          </li>
+        </ul>
+      }
     </aside>
   `,
   styles: [
@@ -45,5 +73,6 @@ import { RouterLink, RouterLinkActive } from '@angular/router';
   ],
 })
 export class SidebarComponent {
+  readonly authService = inject(AuthService);
   readonly mobileOpen = input<boolean>(false);
 }

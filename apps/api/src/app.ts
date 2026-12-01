@@ -20,6 +20,7 @@ export interface CreateAppOptions {
   prisma?: PrismaClient;
   db?: DatabaseService;
   authAuditDb?: DatabaseService;
+  platformAdminDb?: DatabaseService;
   mailAdapter?: MailAdapter;
 }
 
@@ -30,6 +31,7 @@ export function createApp({
   prisma,
   db,
   authAuditDb,
+  platformAdminDb,
   mailAdapter,
 }: CreateAppOptions): Express {
   const app = express();
@@ -75,7 +77,16 @@ export function createApp({
   const effectiveMailAdapter = mailAdapter ?? new DevMailAdapter(logger);
   app.use(
     APP_CONSTANTS.API_PREFIX,
-    createV1Router(env, readinessChecker, prisma, effectiveMailAdapter, logger, db, authAuditDb),
+    createV1Router(
+      env,
+      readinessChecker,
+      prisma,
+      effectiveMailAdapter,
+      logger,
+      db,
+      authAuditDb,
+      platformAdminDb,
+    ),
   );
 
   app.use(notFoundMiddleware);
