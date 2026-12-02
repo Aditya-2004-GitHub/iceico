@@ -48,3 +48,22 @@ Because migration and coexistence eligibility depend on country, account type, a
 - **Consent & Opt-Out**: CRM phone numbers are not proof of marketing opt-in. `consent_records` and suppression status are enforced server-side in both API services and BullMQ workers.
 - **Media Handling**: Supported media types (image, video, document, audio) are validated, stored in private S3 storage, and uploaded/referenced via official Meta media APIs.
 - **Rate Limits & Error Mapping**: Do not hardcode Meta throughput tiers; configure per-phone-number pacing dynamically from account capability and map Meta error codes into retryable vs. permanent failures.
+
+---
+
+## 6. Phase 5 Development-Mode Setup & Testing Spike
+
+- **Verified Official Contracts (2026-12-01)**:
+  - **Graph API**: `v26.0` (default via `META_GRAPH_API_VERSION`; active versions `v22.0`–`v27.0`). Base URL: `https://graph.facebook.com/{version}`.
+  - **Embedded Signup**: `v4` (`META_EMBEDDED_SIGNUP_VERSION=v4`), using Facebook JS SDK `FB.login` with `config_id`, `response_type: 'code'`, `override_default_response_type: true`, `extras: { setup: {} }`, and `window.addEventListener('message', ...)` validating `event.origin` (`https://www.facebook.com`, `https://web.facebook.com`) for `WA_EMBEDDED_SIGNUP` (`FINISH`, `CANCEL`, `ERROR`). Legacy v2/v3 `sessionInfoVersion` and `feature` properties are not used.
+  - **Required Permissions**: `whatsapp_business_management`, `whatsapp_business_messaging`.
+- **Meta Developer App Setup (Development Mode)**:
+  1. Create a Meta App in `developers.facebook.com` and add **WhatsApp** and **Facebook Login for Business**.
+  2. Keep the app in **Development Mode**; assign Developers/Testers under **App Roles**.
+  3. Under **WhatsApp > API Setup**, obtain the temporary access token, Test Business Account (`META_TEST_WABA_ID`), and Test Phone Number (`META_TEST_PHONE_NUMBER_ID`), and add approved test recipient numbers.
+  4. Under **Facebook Login for Business > Configurations**, create an Embedded Signup configuration (`META_CONFIG_ID`) and add `META_OAUTH_REDIRECT_URI` (`http://localhost:4200/meta-setup`) to **Valid OAuth Redirect URIs**.
+  5. Start an HTTPS tunnel (e.g., `ngrok http 4000` or Cloudflare Tunnel) and configure Meta **Webhooks** callback `https://<tunnel-host>/api/v1/webhooks/meta` with `META_WEBHOOK_VERIFY_TOKEN`, subscribing to `messages`.
+- **Environment Variables**: `META_APP_ID`, `META_APP_SECRET`, `META_CONFIG_ID`, `META_GRAPH_API_VERSION`, `META_EMBEDDED_SIGNUP_VERSION`, `META_WEBHOOK_VERIFY_TOKEN`, `META_OAUTH_REDIRECT_URI`, plus optional `META_RUN_REAL_TESTS=true`, `META_TEST_ACCESS_TOKEN`, `META_TEST_WABA_ID`, `META_TEST_PHONE_NUMBER_ID`.
+- **Running Opt-In Real Meta Tests**:
+  - Set `META_RUN_REAL_TESTS=true` and `META_TEST_ACCESS_TOKEN` / `META_TEST_WABA_ID` / `META_TEST_PHONE_NUMBER_ID` in `.env`, then run `npm run test:api`. CI never requires live Meta credentials.
+- **Production Prerequisites**: Tech Provider verification, Meta App Review (Advanced Access), Live Mode switch, KMS/envelope encryption for `WhatsappBusinessAccount.credentialRef` (Phase 6), and durable BullMQ webhook ingestion (Phase 6).

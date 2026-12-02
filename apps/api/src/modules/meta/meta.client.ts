@@ -1,0 +1,369 @@
+import { AppError } from '../../common/errors/app-error.js';
+
+export interface MetaGraphClientOptions {
+  graphApiVersion: string;
+  appId?: string;
+  appSecret?: string;
+  timeoutMs?: number;
+  fetchFn?: typeof fetch;
+}
+
+export interface MetaTokenValidationResult {
+  valid: boolean;
+  appId?: string;
+  type?: string;
+  scopes: string[];
+  expiresAt?: string;
+  userId?: string;
+  errorMessage?: string;
+}
+
+export interface MetaOAuthTokenResult {
+  accessToken: string;
+  tokenType?: string;
+  expiresIn?: number;
+}
+
+export interface MetaWabaInfo {
+  id: string;
+  name: string;
+  currency?: string;
+  timezoneId?: string;
+  messageTemplateNamespace?: string;
+}
+
+export interface MetaPhoneNumberInfo {
+  id: string;
+  displayPhoneNumber: string;
+  verifiedName?: string;
+  qualityRating?: string;
+  status?: string;
+}
+
+export interface SendTemplateMessageInput {
+  phoneNumberId: string;
+  accessToken: string;
+  to: string;
+  templateName: string;
+  languageCode: string;
+}
+
+export interface SendTemplateMessageResult {
+  messageId: string;
+  messageStatus?: string;
+}
+
+interface MetaErrorEnvelope {
+  error?: {
+    message?: string;
+    type?: string;
+    code?: number;
+    error_subcode?: number;
+    fbtrace_id?: string;
+  };
+}
+
+export class MetaGraphClient {
+  private readonly baseUrl: string;
+  private readonly timeoutMs: number;
+  private readonly fetchFn: typeof fetch;
+  private readonly appId?: string;
+  private readonly appSecret?: string;
+
+  constructor(options: MetaGraphClientOptions) {
+    this.baseUrl = `https://graph.facebook.com/${options.graphApiVersion}`;
+    this.timeoutMs = options.timeoutMs ?? 10_000;
+    this.fetchFn = options.fetchFn ?? fetch;
+    this.appId = options.appId;
+    this.appSecret = options.appSecret;
+  }
+
+  private async requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {
+    let response: Response;
+    try {
+      response = await this.fetchFn(url, {
+        ...init,
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        (error.name === 'TimeoutError' || error.name === 'AbortError')
+      ) {
+        throw new AppError(504, 'META_API_TIMEOUT', 'Meta Graph API request timed out');
+      }
+      throw new AppError(502, 'META_API_NETWORK_ERROR', 'Unable to reach Meta Graph API');
+    }
+
+    let body: unknown;
+    try {
+      body = await response.json();
+    } catch {
+      throw new AppError(502, 'META_API_INVALID_RESPONSE', 'Meta Graph API returned non-JSON body');
+    }
+
+    if (!response.ok) {
+      const metaErr = (body as MetaErrorEnvelope)?.error;
+      const safeMessage = metaErr?.message ?? `Meta Graph API returned HTTP ${response.status}`;
+      throw new AppError(502, 'META_API_ERROR', safeMessage, [
+        {
+          code: metaErr?.code !== undefined ? String(metaErr.code) : String(response.status),
+          message: safeMessage,
+        },
+      ]);
+    }
+
+    return body as T;
+  }
+
+  async exchangeCodeForToken(code: string, redirectUri?: string): Promise<MetaOAuthTokenResult> {
+    if (!this.appId || !this.appSecret) {
+      throw new AppError(
+        503,
+        'META_NOT_CONFIGURED',
+        'META_APP_ID and META_APP_SECRET must be configured for token exchange',
+      );
+    }
+
+    const params = new URLSearchParams({
+      client_id: this.appId,
+      client_secret: this.appSecret,
+      code,
+    });
+    if (redirectUri) {
+      params.set('redirect_uri', redirectUri);
+    }
+
+    const raw = await this.requestJson<{
+      access_token?: string;
+      token_type?: string;
+      expires_in?: number;
+    }>(`${this.baseUrl}/oauth/access_token?${params.toString()}`, { method: 'GET' });
+
+    if (!raw.access_token) {
+      throw new AppError(
+        502,
+        'META_API_INVALID_RESPONSE',
+        'Meta OAuth exchange did not return an access_token',
+      );
+    }
+
+    return {
+      accessToken: raw.access_token,
+      tokenType: raw.token_type,
+      expiresIn: raw.expires_in,
+    };
+  }
+
+  async validateAccessToken(accessToken: string): Promise<MetaTokenValidationResult> {
+    if (this.appId && this.appSecret) {
+      const params = new URLSearchParams({
+        input_token: accessToken,
+        access_token: `${this.appId}|${this.appSecret}`,
+      });
+      const raw = await this.requestJson<{
+        data?: {
+          is_valid?: boolean;
+          app_id?: string;
+          type?: string;
+          scopes?: string[];
+          expires_at?: number;
+          user_id?: string;
+          error?: { message?: string };
+        };
+      }>(`${this.baseUrl}/debug_token?${params.toString()}`, { method: 'GET' });
+
+      const data = raw.data;
+      if (!data) {
+        return { valid: false, scopes: [], errorMessage: 'Missing debug_token data' };
+      }
+
+      return {
+        valid: Boolean(data.is_valid),
+        appId: data.app_id,
+        type: data.type,
+        scopes: Array.isArray(data.scopes) ? data.scopes : [],
+        expiresAt:
+          typeof data.expires_at === 'number' && data.expires_at > 0
+            ? new Date(data.expires_at * 1000).toISOString()
+            : undefined,
+        userId: data.user_id,
+        errorMessage: data.error?.message,
+      };
+    }
+
+    // Fallback check when app secret is omitted in local test mode: verify /me with Bearer token
+    const me = await this.requestJson<{ id?: string }>(`${this.baseUrl}/me?fields=id`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+
+    return {
+      valid: Boolean(me.id),
+      scopes: [],
+      userId: me.id,
+    };
+  }
+
+  async getWabaInfo(wabaId: string, accessToken: string): Promise<MetaWabaInfo> {
+    const params = new URLSearchParams({
+      fields: 'id,name,currency,timezone_id,message_template_namespace',
+    });
+    const raw = await this.requestJson<{
+      id?: string;
+      name?: string;
+      currency?: string;
+      timezone_id?: string;
+      message_template_namespace?: string;
+    }>(`${this.baseUrl}/${encodeURIComponent(wabaId)}?${params.toString()}`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+
+    if (!raw.id) {
+      throw new AppError(502, 'META_API_INVALID_RESPONSE', 'Meta WABA response missing id');
+    }
+
+    return {
+      id: raw.id,
+      name: raw.name ?? `WABA ${raw.id}`,
+      currency: raw.currency,
+      timezoneId: raw.timezone_id,
+      messageTemplateNamespace: raw.message_template_namespace,
+    };
+  }
+
+  async listPhoneNumbers(wabaId: string, accessToken: string): Promise<MetaPhoneNumberInfo[]> {
+    const params = new URLSearchParams({
+      fields: 'id,display_phone_number,verified_name,quality_rating,status',
+    });
+    const raw = await this.requestJson<{
+      data?: Array<{
+        id?: string;
+        display_phone_number?: string;
+        verified_name?: string;
+        quality_rating?: string;
+        status?: string;
+      }>;
+    }>(`${this.baseUrl}/${encodeURIComponent(wabaId)}/phone_numbers?${params.toString()}`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+
+    return (raw.data ?? [])
+      .filter(
+        (
+          item,
+        ): item is {
+          id: string;
+          display_phone_number?: string;
+          verified_name?: string;
+          quality_rating?: string;
+          status?: string;
+        } => Boolean(item.id),
+      )
+      .map((item) => ({
+        id: item.id,
+        displayPhoneNumber: item.display_phone_number ?? 'Unknown',
+        verifiedName: item.verified_name,
+        qualityRating: item.quality_rating,
+        status: item.status,
+      }));
+  }
+
+  async getPhoneNumberInfo(
+    phoneNumberId: string,
+    accessToken: string,
+  ): Promise<MetaPhoneNumberInfo> {
+    const params = new URLSearchParams({
+      fields: 'id,display_phone_number,verified_name,quality_rating,status',
+    });
+    const raw = await this.requestJson<{
+      id?: string;
+      display_phone_number?: string;
+      verified_name?: string;
+      quality_rating?: string;
+      status?: string;
+    }>(`${this.baseUrl}/${encodeURIComponent(phoneNumberId)}?${params.toString()}`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+
+    if (!raw.id) {
+      throw new AppError(502, 'META_API_INVALID_RESPONSE', 'Meta phone number response missing id');
+    }
+
+    return {
+      id: raw.id,
+      displayPhoneNumber: raw.display_phone_number ?? 'Unknown',
+      verifiedName: raw.verified_name,
+      qualityRating: raw.quality_rating,
+      status: raw.status,
+    };
+  }
+
+  /**
+   * Sends a single WhatsApp template message via Meta Cloud API.
+   * Performs exactly one POST request with strict timeout and zero automatic retries.
+   */
+  async sendTemplateMessage(input: SendTemplateMessageInput): Promise<SendTemplateMessageResult> {
+    if (!/^\d{6,32}$/.test(input.phoneNumberId)) {
+      throw new AppError(400, 'META_CONFIG_INVALID', 'Invalid Meta sender phoneNumberId');
+    }
+    if (!/^\d{8,15}$/.test(input.to)) {
+      throw new AppError(
+        400,
+        'META_RECIPIENT_INVALID',
+        'Recipient phone must be 8-15 digits without + or formatting',
+      );
+    }
+    if (!input.accessToken.trim()) {
+      throw new AppError(400, 'META_CONFIG_INVALID', 'Meta accessToken is required');
+    }
+    if (!input.templateName.trim() || !input.languageCode.trim()) {
+      throw new AppError(
+        400,
+        'META_TEMPLATE_INVALID',
+        'Both templateName and languageCode are required',
+      );
+    }
+
+    const raw = await this.requestJson<{
+      messages?: Array<{
+        id?: string;
+        message_status?: string;
+      }>;
+    }>(`${this.baseUrl}/${encodeURIComponent(input.phoneNumberId)}/messages`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${input.accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        messaging_product: 'whatsapp',
+        to: input.to,
+        type: 'template',
+        template: {
+          name: input.templateName.trim(),
+          language: {
+            code: input.languageCode.trim(),
+          },
+        },
+      }),
+    });
+
+    const messageId = raw.messages?.[0]?.id;
+    if (!messageId) {
+      throw new AppError(
+        502,
+        'META_API_INVALID_RESPONSE',
+        'Meta messages API response missing messages[0].id',
+      );
+    }
+
+    return {
+      messageId,
+      messageStatus: raw.messages?.[0]?.message_status,
+    };
+  }
+}

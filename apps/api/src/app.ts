@@ -11,6 +11,7 @@ import { requestIdMiddleware } from './common/middleware/request-id.middleware.j
 import { createApiRateLimiter } from './common/middleware/rate-limit.middleware.js';
 import { notFoundMiddleware } from './common/middleware/not-found.middleware.js';
 import { createErrorHandlerMiddleware } from './common/middleware/error-handler.middleware.js';
+import type { MetaGraphClient } from './modules/meta/meta.client.js';
 import { createV1Router, type ReadinessChecker } from './routes/v1.routes.js';
 
 export interface CreateAppOptions {
@@ -22,6 +23,7 @@ export interface CreateAppOptions {
   authAuditDb?: DatabaseService;
   platformAdminDb?: DatabaseService;
   mailAdapter?: MailAdapter;
+  metaClient?: MetaGraphClient;
 }
 
 export function createApp({
@@ -33,6 +35,7 @@ export function createApp({
   authAuditDb,
   platformAdminDb,
   mailAdapter,
+  metaClient,
 }: CreateAppOptions): Express {
   const app = express();
 
@@ -70,7 +73,14 @@ export function createApp({
   );
 
   app.use(cookieParser());
-  app.use(express.json({ limit: env.BODY_LIMIT }));
+  app.use(
+    express.json({
+      limit: env.BODY_LIMIT,
+      verify: (req, _res, buf) => {
+        (req as express.Request).rawBody = buf;
+      },
+    }),
+  );
   app.use(express.urlencoded({ extended: true, limit: env.BODY_LIMIT }));
   app.use(createApiRateLimiter(env.RATE_LIMIT_WINDOW_MS, env.RATE_LIMIT_MAX_REQUESTS));
 
@@ -86,6 +96,7 @@ export function createApp({
       db,
       authAuditDb,
       platformAdminDb,
+      metaClient,
     ),
   );
 

@@ -20,6 +20,16 @@ import { AuthService } from '../../core/services/auth.service';
             Dashboard
           </a>
         </li>
+        <li class="nav-item">
+          <a
+            class="nav-link text-white"
+            routerLink="/meta-setup"
+            routerLinkActive="active bg-success"
+          >
+            <i class="fa-brands fa-whatsapp me-2"></i>
+            Meta Setup (Spike)
+          </a>
+        </li>
       </ul>
 
       @if (authService.user()?.isPlatformAdmin) {

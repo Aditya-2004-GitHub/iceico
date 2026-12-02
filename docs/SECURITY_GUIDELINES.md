@@ -87,3 +87,13 @@ Security controls (authentication, RBAC, tenant isolation, Zod validation, webho
   - Reads `subscriptions` and `usage_records` exclusively inside `platformAdminDb.withTenantContext(tenantId, ...)` (`set_config('app.current_tenant_id', ..., true)`), preserving transaction-local RLS on all 19 tenant business tables.
 - **Fail-Closed Startup & Availability Trade-off**: API startup requires `PLATFORM_ADMIN_DATABASE_URL` and verifies `platform_admin_user` before listening (`apps/api/src/server.ts`). Failure to connect to `platform_admin_user` prevents the entire API from starting (fail-closed). If future high-availability requirements demand isolating tenant traffic from admin DB outages, `/api/v1/platform-admin` should be deployed as a separate API process/service (`admin.example.com`).
 - **CSRF, Cookie & CORS Verification**: `wa_access` and `wa_refresh` are `HttpOnly`; `wa_csrf` is intentionally readable by JavaScript for Angular's `credentialsCsrfInterceptor` to send `X-CSRF-Token`, validated via constant-time comparison in `requireCsrf`; `Cookie` `Secure` is enforced in production (`NODE_ENV=production`); `cors` rejects unauthorized origins.
+
+---
+
+## 7. Phase 5 Meta Integration Spike Controls
+
+- **Secret Isolation**: `META_APP_SECRET`, `META_TEST_ACCESS_TOKEN`, and `META_WEBHOOK_VERIFY_TOKEN` remain strictly server-side, are redacted from Pino logs, and are never returned to Angular.
+- **OAuth State & Origin Validation**: Embedded Signup sessions issue an HMAC-SHA256 signed `state` token bound to `tenantId` and `userId` (`meta.state.ts`). Angular validates `window.postMessage` origins (`https://www.facebook.com`, `https://web.facebook.com`).
+- **Tenant Asset Isolation**: `WhatsappBusinessAccount.metaWabaId` and `PhoneNumber.metaPhoneNumberId` global uniqueness + `app_user` RLS (`withTenantAndUserContext`) map `P2002` conflicts to `409 WHATSAPP_ASSET_CONFLICT` without cross-tenant discovery.
+- **No Plaintext Token Storage**: `credentialRef` stores only `'meta:oauth-pending-kms'` in Phase 5; encrypted token persistence via KMS (`ENCRYPTION_KEY`) is deferred to Phase 6.
+- **Webhook Raw-Body HMAC**: `POST /api/v1/webhooks/meta` verifies `X-Hub-Signature-256` against `req.rawBody` using `META_APP_SECRET` and `crypto.timingSafeEqual`.

@@ -50,3 +50,10 @@ Tenants can configure webhook endpoints in the Developer Portal to receive event
 - **Signing**: Outbound payloads are signed with an endpoint-specific secret (`X-Webhook-Signature` HMAC-SHA256 over `timestamp + "." + payload`) with a timestamp header for replay protection.
 - **SSRF Protection**: Target URLs are validated at registration and re-validated at delivery time (HTTPS required, DNS resolution checked against private/loopback/link-local/metadata IP ranges, redirects blocked).
 - **Retries & Replay**: Failed deliveries (`webhook_deliveries`) retry on `customer-webhooks` queue with exponential backoff + jitter. Exhausted deliveries enter a failed state viewable in the Developer Portal with manual replay support.
+
+---
+
+## 4. Phase 5 Spike Implementation Status
+
+- `GET /api/v1/webhooks/meta` and `POST /api/v1/webhooks/meta` are implemented as a verification & raw-body HMAC-SHA256 spike (`apps/api/src/modules/meta/meta.webhook.ts`, `apps/api/src/app.ts` `express.json({ verify })` capturing `req.rawBody`).
+- Full `webhook_events` persistence (`webhook_ingest_user`) and BullMQ `meta-webhook-events` worker processing are deferred to **Phase 6**.

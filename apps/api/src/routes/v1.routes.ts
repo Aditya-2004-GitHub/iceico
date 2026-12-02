@@ -15,6 +15,8 @@ import { checkRedisReadiness } from '../infrastructure/redis.js';
 import { createAuthRouter } from '../modules/auth/auth.routes.js';
 import { createTenantsRouter } from '../modules/tenants/tenants.routes.js';
 import { createPlatformAdminRouter } from '../modules/platform-admin/platform-admin.routes.js';
+import type { MetaGraphClient } from '../modules/meta/meta.client.js';
+import { createMetaRouter, createMetaWebhookRouter } from '../modules/meta/meta.routes.js';
 
 export interface ReadinessChecker {
   checkPostgres: (url: string | undefined) => Promise<DependencyCheckResult>;
@@ -42,6 +44,7 @@ export function createV1Router(
   db?: DatabaseService,
   authAuditDb?: DatabaseService,
   platformAdminDb?: DatabaseService,
+  metaClient?: MetaGraphClient,
 ): Router {
   const router = Router();
 
@@ -93,6 +96,10 @@ export function createV1Router(
   if (prisma && platformAdminDb) {
     router.use('/platform-admin', createPlatformAdminRouter(prisma, env, platformAdminDb));
   }
+  if (prisma && db) {
+    router.use('/meta', createMetaRouter(prisma, env, db, logger, metaClient));
+  }
+  router.use('/webhooks/meta', createMetaWebhookRouter(env, logger));
 
   return router;
 }

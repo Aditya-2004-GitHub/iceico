@@ -173,6 +173,57 @@ paths:
       responses:
         '200':
           description: Membership removed
+  /meta/embedded-signup/config:
+    get:
+      summary: Get public Meta Embedded Signup configuration (development mode; zero secrets)
+      responses:
+        '200':
+          description: Public Embedded Signup config returned
+  /meta/embedded-signup/session:
+    post:
+      summary: Issue signed tenant-bound OAuth state token for Embedded Signup (requires CSRF)
+      responses:
+        '201':
+          description: OAuth state created
+  /meta/embedded-signup/callback:
+    post:
+      summary: Handle Meta Embedded Signup FINISH/CANCEL/ERROR callback and map WABA/phone assets
+      responses:
+        '200':
+          description: Callback processed
+        '409':
+          description: WABA or phone number already owned by another tenant
+  /meta/assets:
+    get:
+      summary: List tenant-connected WhatsApp Business Accounts and phone numbers
+      responses:
+        '200':
+          description: Connected assets returned
+  /meta/assets/{wabaId}:
+    delete:
+      summary: Disconnect a tenant-owned WhatsApp Business Account (requires CSRF)
+      responses:
+        '200':
+          description: WABA disconnected
+  /meta/admin/diagnostics:
+    post:
+      summary: Run Meta Cloud API token/WABA/phone diagnostics (platform admin only, requires CSRF)
+      responses:
+        '200':
+          description: Diagnostics returned
+  /webhooks/meta:
+    get:
+      summary: Meta webhook subscription challenge verification
+      responses:
+        '200':
+          description: Challenge echoed
+    post:
+      summary: Meta webhook event receiver with raw-body X-Hub-Signature-256 HMAC verification
+      responses:
+        '200':
+          description: Signature verified and event acknowledged
+        '401':
+          description: Invalid or missing X-Hub-Signature-256
         '403':
           description: Self-privilege modification forbidden
         '409':

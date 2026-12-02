@@ -31,6 +31,27 @@ export const apiEnvSchema = z.object({
   PASSWORD_RESET_TTL_MINUTES: z.coerce.number().int().min(5).max(1440).default(60),
   AUTH_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
   AUTH_RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().positive().default(20),
+  META_APP_ID: z.string().trim().optional(),
+  META_APP_SECRET: z.string().trim().optional(),
+  META_CONFIG_ID: z.string().trim().optional(),
+  META_GRAPH_API_VERSION: z
+    .string()
+    .trim()
+    .regex(/^v\d+\.\d+$/, 'META_GRAPH_API_VERSION must match v<major>.<minor> (e.g. v26.0)')
+    .default('v26.0'),
+  META_EMBEDDED_SIGNUP_VERSION: z
+    .string()
+    .trim()
+    .regex(/^v\d+$/, 'META_EMBEDDED_SIGNUP_VERSION must match v<major> (e.g. v4)')
+    .default('v4'),
+  META_WEBHOOK_VERIFY_TOKEN: z.string().trim().optional(),
+  META_OAUTH_REDIRECT_URI: z.string().url().optional(),
+  META_TEST_ACCESS_TOKEN: z.string().trim().optional(),
+  META_TEST_WABA_ID: z.string().trim().optional(),
+  META_TEST_PHONE_NUMBER_ID: z.string().trim().optional(),
+  META_TEST_RECIPIENT_PHONE: z.string().trim().optional(),
+  META_TEST_TEMPLATE_NAME: z.string().trim().optional(),
+  META_TEST_TEMPLATE_LANGUAGE: z.string().trim().optional(),
 });
 
 export type ApiEnv = Omit<z.infer<typeof apiEnvSchema>, 'COOKIE_SECURE'> & {

@@ -22,6 +22,11 @@ export const routes: Routes = [
           import('./features/dashboard/dashboard.component').then((m) => m.DashboardComponent),
       },
       {
+        path: 'meta-setup',
+        loadComponent: () =>
+          import('./features/meta-setup/meta-setup.component').then((m) => m.MetaSetupComponent),
+      },
+      {
         path: 'platform-admin',
         canActivate: [platformAdminGuard],
         loadChildren: () =>
