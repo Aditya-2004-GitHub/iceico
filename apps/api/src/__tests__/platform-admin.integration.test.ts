@@ -84,6 +84,9 @@ describe('Platform Admin & Tenant Management Integration', () => {
     APP_DATABASE_URL: appUrl,
     AUTH_DATABASE_URL: authUrl,
     PLATFORM_ADMIN_DATABASE_URL: platformAdminUrl,
+    INGEST_DATABASE_URL:
+      process.env['INGEST_DATABASE_URL'] ??
+      'postgresql://webhook_ingest_user:test@localhost:5433/test',
     ACCESS_TOKEN_SECRET: 'test_only_access_token_secret_at_least_32_chars',
     AUTH_RATE_LIMIT_MAX_REQUESTS: '1000',
     RATE_LIMIT_MAX_REQUESTS: '1000',

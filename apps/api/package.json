@@ -19,6 +19,7 @@
     "@whatsapp-saas/shared-types": "0.1.0",
     "@whatsapp-saas/shared-utils": "0.1.0",
     "argon2": "^0.45.2",
+    "bullmq": "^6.7.10",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.6",
     "dotenv": "^16.4.7",

@@ -1,8 +1,10 @@
 import type { Request, Response } from 'express';
 import type { ApiEnv } from '../../config/env.js';
 import type { AppLogger } from '../../common/logger/logger.js';
+import { AppError } from '../../common/errors/app-error.js';
 import { buildSuccessResponse } from '../../common/utils/api-response.js';
 import type { MetaService } from './meta.service.js';
+import type { MetaWebhookIngestionService } from './meta.webhook-ingestor.js';
 import type {
   EmbeddedSignupCallbackDto,
   MetaDiagnosticsRequestDto,
@@ -20,6 +22,7 @@ export class MetaController {
     private readonly service: MetaService,
     private readonly env: ApiEnv,
     private readonly logger?: AppLogger,
+    private readonly ingestionService?: MetaWebhookIngestionService,
   ) {}
 
   private requestId(res: Response): string {
@@ -79,14 +82,23 @@ export class MetaController {
     res.status(200).type('text/plain').send(challenge);
   };
 
-  receiveWebhookEvent = (req: Request, res: Response): void => {
+  receiveWebhookEvent = async (req: Request, res: Response): Promise<void> => {
     verifyMetaWebhookSignature(
       req.rawBody,
       req.header('x-hub-signature-256'),
       this.env.META_APP_SECRET,
     );
 
+    if (!this.ingestionService) {
+      throw new AppError(
+        503,
+        'WEBHOOK_INGEST_NOT_CONFIGURED',
+        'Durable webhook ingestion database is not configured',
+      );
+    }
+
     const summary = summarizeMetaWebhookPayload(req.body);
+    const ingestion = await this.ingestionService.ingestWebhookPayload(req.body);
 
     this.logger?.info(
       {
@@ -98,10 +110,15 @@ export class MetaController {
         templateStatusCount: summary.templateStatusCount,
         otherFieldCount: summary.otherFieldCount,
         events: summary.events,
+        accepted: ingestion.accepted,
+        duplicates: ingestion.duplicates,
+        quarantined: ingestion.quarantined,
+        dispatched: ingestion.dispatched,
+        pendingDispatchRecovery: ingestion.pendingDispatchRecovery,
       },
-      'Verified Meta webhook spike event',
+      'Durably ingested Meta webhook event',
     );
 
-    res.status(200).json(buildSuccessResponse({ received: true }, this.requestId(res)));
+    res.status(200).json(buildSuccessResponse(ingestion, this.requestId(res)));
   };
 }

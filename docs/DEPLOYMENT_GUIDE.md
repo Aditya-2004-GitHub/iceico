@@ -57,4 +57,4 @@ Startup validation (Zod) must fail fast if required variables are missing. Never
 - `APP_DATABASE_URL`: Mandatory runtime connection for API and worker (`app_user`, `NOBYPASSRLS`).
 - `AUTH_DATABASE_URL`: Mandatory API runtime connection for global auth audit writes (`auth_system_user`).
 - `PLATFORM_ADMIN_DATABASE_URL`: Mandatory API runtime connection for `/api/v1/platform-admin` operations (`platform_admin_user`), verified at startup.
-- `INGEST_DATABASE_URL`: Reserved for dedicated webhook ingestion service when implemented.
+- `INGEST_DATABASE_URL`: Mandatory API runtime connection for `/api/v1/webhooks/meta` durable ingestion (`webhook_ingest_user`), verified at startup.

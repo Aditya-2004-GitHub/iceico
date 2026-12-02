@@ -150,3 +150,12 @@
 - **Verified Table Grants**: `SELECT, INSERT, UPDATE, DELETE` on `public` tables (`audit_logs` restricted to `SELECT, INSERT` only; `UPDATE`/`DELETE` revoked).
 - **RLS Scope**: `CURRENT_USER = 'platform_admin_user'` is permitted in RLS policies on `tenant_memberships`, `roles`, `role_permissions`, `audit_logs`, and `webhook_events`. The 19 tenant business tables (including `subscriptions` and `usage_records`) remain gated strictly by `app.current_tenant_id`, requiring `platformAdminDb.withTenantContext(tenantId, ...)` for transaction-local reads.
 - **Tenant Owner Concurrency Locking**: `PlatformAdminRepository` serializes tenant status and membership mutations per tenant using `SELECT id FROM "tenants" WHERE id = $1::uuid FOR UPDATE` inside `$transaction`.
+
+---
+
+## 7. Phase 6 Durable Webhook Ingestion (`20261202100000_durable_webhook_ingestion`)
+
+- **`WebhookEvent` Extensions**: Added `WebhookEventStatus` enum (`PENDING | PROCESSING | PROCESSED | FAILED | QUARANTINED | DEAD_LETTER`) and columns `meta_waba_id`, `meta_phone_number_id`, `event_type`, `event_timestamp`, `status`, `attempt_count`, `last_error`, `dispatched_at`, plus index `(status, dispatched_at, received_at)`.
+- **Scoped RLS Updates**:
+  - `whatsapp_business_accounts` and `phone_numbers`: `SELECT` allows `tenant_id = current_tenant_id OR CURRENT_USER = 'webhook_ingest_user'` so ingestion can resolve `meta_phone_number_id` -> `meta_waba_id` -> `tenant_id`; `INSERT`/`UPDATE`/`DELETE` remain strictly `tenant_id = current_tenant_id`.
+  - `webhook_events`: `UPDATE` allows `(CURRENT_USER = 'app_user' AND tenant_id = current_tenant_id)` so the tenant-scoped worker can claim and finalize its own tenant's events.

@@ -823,4 +823,153 @@ describe('PostgreSQL Row-Level Security (RLS), Privileged Roles & Concurrency In
       platformAdminDb.client.$queryRawUnsafe(`SELECT deleted_at FROM "users" LIMIT 1`),
     ).rejects.toThrow(/permission denied/i);
   });
+
+  it('verifies webhook_ingest_user least-privilege grants, role boundaries, and app_user worker webhook update RLS', async () => {
+    const ingestGrants = await adminDb.client.$queryRaw<
+      Array<{ table_name: string; privileges: string }>
+    >`
+      SELECT table_name, string_agg(privilege_type, ',' ORDER BY privilege_type) AS privileges
+      FROM information_schema.role_table_grants
+      WHERE grantee = 'webhook_ingest_user' AND table_schema = 'public'
+      GROUP BY table_name
+      ORDER BY table_name
+    `;
+    expect(ingestGrants).toEqual([{ table_name: 'webhook_events', privileges: 'INSERT,SELECT' }]);
+
+    for (const deniedTable of [
+      'users',
+      'tenants',
+      'auth_tokens',
+      'sessions',
+      'api_keys',
+      'messages',
+      'audit_logs',
+    ]) {
+      await expect(
+        ingestDb.client.$queryRawUnsafe(`SELECT 1 FROM "${deniedTable}" LIMIT 1`),
+      ).rejects.toThrow(/permission denied/i);
+    }
+
+    await expect(
+      ingestDb.client.$executeRawUnsafe(
+        `DELETE FROM "webhook_events" WHERE event_key = 'nonexistent_${suffix}'`,
+      ),
+    ).rejects.toThrow(/permission denied/i);
+
+    await expect(ingestDb.client.$executeRawUnsafe('SET ROLE app_user')).rejects.toThrow(
+      /permission denied/i,
+    );
+    await expect(ingestDb.client.$executeRawUnsafe('SET ROLE platform_admin_user')).rejects.toThrow(
+      /permission denied/i,
+    );
+
+    // Column-level least-privilege checks for webhook_ingest_user
+    const ingestColumnGrants = await adminDb.client.$queryRaw<
+      Array<{ table_name: string; privilege_type: string; columns: string }>
+    >`
+      SELECT table_name,
+             privilege_type,
+             string_agg(column_name, ',' ORDER BY column_name) AS columns
+      FROM information_schema.column_privileges
+      WHERE grantee = 'webhook_ingest_user'
+        AND table_schema = 'public'
+        AND table_name IN ('whatsapp_business_accounts', 'phone_numbers', 'webhook_events')
+        AND privilege_type IN ('SELECT', 'UPDATE')
+      GROUP BY table_name, privilege_type
+      ORDER BY table_name, privilege_type
+    `;
+    expect(ingestColumnGrants).toEqual([
+      {
+        table_name: 'phone_numbers',
+        privilege_type: 'SELECT',
+        columns: 'id,meta_phone_number_id,tenant_id,waba_id',
+      },
+      {
+        table_name: 'webhook_events',
+        privilege_type: 'SELECT',
+        columns:
+          'attempt_count,dispatched_at,event_key,event_timestamp,event_type,id,last_error,meta_phone_number_id,meta_waba_id,payload_json,processed_at,processing_started_at,provider,received_at,status,tenant_id',
+      },
+      {
+        table_name: 'webhook_events',
+        privilege_type: 'UPDATE',
+        columns: 'dispatched_at,last_error,processing_started_at,status',
+      },
+      {
+        table_name: 'whatsapp_business_accounts',
+        privilege_type: 'SELECT',
+        columns: 'id,meta_waba_id,tenant_id',
+      },
+    ]);
+
+    // Negative column-level SELECT/UPDATE checks for webhook_ingest_user
+    await expect(
+      ingestDb.client.$queryRawUnsafe(
+        `SELECT credential_ref FROM "whatsapp_business_accounts" LIMIT 1`,
+      ),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
+      ingestDb.client.$executeRawUnsafe(
+        `UPDATE "webhook_events" SET payload_json = '{}'::jsonb WHERE event_key = 'nonexistent_${suffix}'`,
+      ),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
+      ingestDb.client.$executeRawUnsafe(
+        `UPDATE "webhook_events" SET tenant_id = NULL WHERE event_key = 'nonexistent_${suffix}'`,
+      ),
+    ).rejects.toThrow(/permission denied/i);
+    await expect(
+      ingestDb.client.$executeRawUnsafe(
+        `UPDATE "webhook_events" SET processed_at = NOW() WHERE event_key = 'nonexistent_${suffix}'`,
+      ),
+    ).rejects.toThrow(/permission denied/i);
+
+    // Tenant A worker (app_user) can update Tenant A's webhook_events, not Tenant B's
+    const tenantA = await adminDb.client.tenant.create({
+      data: { name: `WH Tenant A ${suffix}`, slug: `wh-a-${suffix}` },
+    });
+    const tenantB = await adminDb.client.tenant.create({
+      data: { name: `WH Tenant B ${suffix}`, slug: `wh-b-${suffix}` },
+    });
+    createdTenantIds.push(tenantA.id, tenantB.id);
+
+    const evA = await ingestDb.client.webhookEvent.create({
+      data: {
+        tenantId: tenantA.id,
+        provider: 'meta',
+        eventKey: `wh_rls_a_${suffix}`,
+        eventType: 'message',
+        payloadJson: { kind: 'message' },
+      },
+    });
+    const evB = await ingestDb.client.webhookEvent.create({
+      data: {
+        tenantId: tenantB.id,
+        provider: 'meta',
+        eventKey: `wh_rls_b_${suffix}`,
+        eventType: 'message',
+        payloadJson: { kind: 'message' },
+      },
+    });
+
+    const updatedInA = await appDb.withTenantContext(tenantA.id, (tx) =>
+      tx.webhookEvent.updateMany({
+        where: { id: { in: [evA.id, evB.id] } },
+        data: { status: 'PROCESSED', processedAt: new Date() },
+      }),
+    );
+    expect(updatedInA.count).toBe(1);
+
+    // webhook_ingest_user cannot update terminal PROCESSED rows under hardened RLS
+    const ingestModifyProcessed = await ingestDb.client.webhookEvent.updateMany({
+      where: { id: evA.id },
+      data: { status: 'PENDING' },
+    });
+    expect(ingestModifyProcessed.count).toBe(0);
+
+    const checkB = await adminDb.client.webhookEvent.findUniqueOrThrow({ where: { id: evB.id } });
+    expect(checkB.status).toBe('PENDING');
+
+    await adminDb.client.webhookEvent.deleteMany({ where: { id: { in: [evA.id, evB.id] } } });
+  });
 });

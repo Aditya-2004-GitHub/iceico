@@ -14,7 +14,9 @@ export const apiEnvSchema = z.object({
   PLATFORM_ADMIN_DATABASE_URL: z
     .string()
     .min(1, 'PLATFORM_ADMIN_DATABASE_URL is required for platform admin operations'),
-  INGEST_DATABASE_URL: z.string().optional(),
+  INGEST_DATABASE_URL: z
+    .string()
+    .min(1, 'INGEST_DATABASE_URL is required for durable webhook ingestion'),
   REDIS_URL: z.string().optional(),
   ACCESS_TOKEN_SECRET: z
     .string()

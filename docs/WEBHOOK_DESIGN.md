@@ -53,7 +53,7 @@ Tenants can configure webhook endpoints in the Developer Portal to receive event
 
 ---
 
-## 4. Phase 5 Spike Implementation Status
+## 4. Phase 6 Durable Webhook Ingestion Status
 
-- `GET /api/v1/webhooks/meta` and `POST /api/v1/webhooks/meta` are implemented as a verification & raw-body HMAC-SHA256 spike (`apps/api/src/modules/meta/meta.webhook.ts`, `apps/api/src/app.ts` `express.json({ verify })` capturing `req.rawBody`).
-- Full `webhook_events` persistence (`webhook_ingest_user`) and BullMQ `meta-webhook-events` worker processing are deferred to **Phase 6**.
+- `POST /api/v1/webhooks/meta` verifies `X-Hub-Signature-256` against `req.rawBody`, validates/classifies events via `extractMetaWebhookEvents`, resolves tenant ownership server-side via `webhook_ingest_user` (`INGEST_DATABASE_URL`, verified at startup) using `phone_numbers` -> `whatsapp_business_accounts`, quarantines unknown or mismatched mappings (`QUARANTINED`, `tenant_id = NULL`), persists durably to `webhook_events` (`(provider, event_key)` unique deduplication), and enqueues lightweight `{ webhookEventId, tenantId, provider, eventType }` references onto BullMQ `meta-webhook-events` (`dispatched_at` recorded).
+- **Retention & Privacy**: Raw payloads are stored only in `webhook_events.payload_json` (RLS-protected, never logged in application logs). Processed and quarantined events should be purged or anonymized on a configurable retention schedule (Phase 12/13 maintenance job) to minimize PII retention.

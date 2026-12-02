@@ -61,18 +61,18 @@ flowchart TB
 
 ## 3. Deployment Units
 
-| Unit                      | Responsibility                                                              | Scaling & Runtime                            |
-| ------------------------- | --------------------------------------------------------------------------- | -------------------------------------------- |
-| `apps/web` (Angular SPA)  | Tenant dashboard, shared inbox, platform admin UI                           | Static hosting / CDN; independent release    |
-| `apps/api` (Express API)  | Auth, REST APIs, Meta OAuth callbacks, webhook ingress, Socket.IO handshake | Stateless horizontal replicas behind LB      |
-| `workers/message-worker`  | Outbound message dispatch, provider error mapping, retries                  | Scale by queue depth & Meta throughput       |
-| `workers/webhook-worker`  | Inbound Meta event processing, customer webhook delivery                    | Scale independently for webhook bursts       |
-| `workers/campaign-worker` | Audience batching, campaign pacing, pause/resume enforcement                | Scale by active campaign load                |
-| `workers/scheduler`       | Scheduled campaigns, delayed jobs, retention/token health                   | Single active instance or Redis lease lock   |
-| `workers/media-worker`    | Media validation, fetch/store to S3, CSV imports/exports                    | Scale by file/import volume                  |
-| PostgreSQL                | Authoritative relational state & transactional outbox                       | Managed PG, automated backups, PITR          |
-| Redis                     | BullMQ broker, distributed rate limits, short-TTL cache, Socket.IO adapter  | Managed Redis with persistence/HA            |
-| S3-Compatible Storage     | Private media, CSV imports, exports                                         | Private bucket, lifecycle rules, signed URLs |
+| Unit                      | Responsibility                                                                                    | Scaling & Runtime                            |
+| ------------------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------- |
+| `apps/web` (Angular SPA)  | Tenant dashboard, shared inbox, platform admin UI                                                 | Static hosting / CDN; independent release    |
+| `apps/api` (Express API)  | Auth, REST APIs, Meta OAuth callbacks, webhook ingress, Socket.IO handshake                       | Stateless horizontal replicas behind LB      |
+| `workers/message-worker`  | Outbound message dispatch, provider error mapping, retries                                        | Scale by queue depth & Meta throughput       |
+| `workers/webhook-worker`  | Inbound Meta event processing (`meta-webhook-events` in `apps/worker`), customer webhook delivery | Scale independently for webhook bursts       |
+| `workers/campaign-worker` | Audience batching, campaign pacing, pause/resume enforcement                                      | Scale by active campaign load                |
+| `workers/scheduler`       | Scheduled campaigns, delayed jobs, retention/token health                                         | Single active instance or Redis lease lock   |
+| `workers/media-worker`    | Media validation, fetch/store to S3, CSV imports/exports                                          | Scale by file/import volume                  |
+| PostgreSQL                | Authoritative relational state & transactional outbox                                             | Managed PG, automated backups, PITR          |
+| Redis                     | BullMQ broker, distributed rate limits, short-TTL cache, Socket.IO adapter                        | Managed Redis with persistence/HA            |
+| S3-Compatible Storage     | Private media, CSV imports, exports                                                               | Private bucket, lifecycle rules, signed URLs |
 
 ---
 

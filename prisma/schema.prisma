@@ -127,6 +127,15 @@ enum AuthTokenType {
   PASSWORD_RESET
 }
 
+enum WebhookEventStatus {
+  PENDING
+  PROCESSING
+  PROCESSED
+  FAILED
+  QUARANTINED
+  DEAD_LETTER
+}
+
 // ============================================================================
 // 1. Identity, Tenancy & RBAC (6 tables)
 // ============================================================================
@@ -605,18 +614,29 @@ model WebhookDelivery {
 }
 
 model WebhookEvent {
-  id          String    @id @default(uuid()) @db.Uuid
-  tenantId    String?   @map("tenant_id") @db.Uuid
-  provider    String    @db.VarChar(64)
-  eventKey    String    @map("event_key") @db.VarChar(190)
-  payloadJson Json      @map("payload_json") @db.JsonB
-  receivedAt  DateTime  @default(now()) @map("received_at") @db.Timestamptz(6)
-  processedAt DateTime? @map("processed_at") @db.Timestamptz(6)
+  id                String             @id @default(uuid()) @db.Uuid
+  tenantId          String?            @map("tenant_id") @db.Uuid
+  provider          String             @db.VarChar(64)
+  eventKey          String             @map("event_key") @db.VarChar(190)
+  metaWabaId        String?            @map("meta_waba_id") @db.VarChar(64)
+  metaPhoneNumberId String?            @map("meta_phone_number_id") @db.VarChar(64)
+  eventType         String             @default("unknown") @map("event_type") @db.VarChar(80)
+  eventTimestamp    DateTime?          @map("event_timestamp") @db.Timestamptz(6)
+  status            WebhookEventStatus @default(PENDING)
+  attemptCount      Int                @default(0) @map("attempt_count")
+  lastError         String?            @map("last_error") @db.VarChar(500)
+  payloadJson       Json               @map("payload_json") @db.JsonB
+  receivedAt          DateTime           @default(now()) @map("received_at") @db.Timestamptz(6)
+  dispatchedAt        DateTime?          @map("dispatched_at") @db.Timestamptz(6)
+  processingStartedAt DateTime?          @map("processing_started_at") @db.Timestamptz(6)
+  processedAt         DateTime?          @map("processed_at") @db.Timestamptz(6)
 
   tenant Tenant? @relation(fields: [tenantId], references: [id], onDelete: SetNull)
 
   @@unique([provider, eventKey])
   @@index([tenantId, receivedAt(sort: Desc)])
+  @@index([status, dispatchedAt, receivedAt])
+  @@index([status, processingStartedAt])
   @@map("webhook_events")
 }
 

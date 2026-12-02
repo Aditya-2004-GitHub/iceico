@@ -23,5 +23,5 @@ No release or pilot launch may proceed unless all of the following pass:
 3. **Webhook Integrity**: Invalid `X-Hub-Signature-256` payloads are rejected; duplicate Meta webhook deliveries create zero duplicate messages or side effects.
 4. **Consent Enforcement**: Opted-out contacts are blocked from individual marketing sends and campaign batches at the service and worker layers.
 5. **Campaign Control**: Pausing a campaign halts further recipient dispatch.
-6. **Resilience**: Temporary provider errors retry with backoff; permanent errors are recorded without infinite retries; Redis restarts recover pending work from PostgreSQL `outbox_events`.
+6. **Resilience**: Temporary provider errors retry with backoff; permanent errors are recorded without infinite retries; Redis restarts recover pending work from PostgreSQL `outbox_events` and undispatched `webhook_events` (`dispatched_at IS NULL` via `POST /platform-admin/webhooks/recover`).
 7. **CI Gate**: Lint, TypeScript typecheck, unit tests, integration tests, and production builds pass cleanly.

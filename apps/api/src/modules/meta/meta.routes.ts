@@ -19,6 +19,10 @@ import { MetaRepository } from './meta.repository.js';
 import { MetaService } from './meta.service.js';
 import { MetaController } from './meta.controller.js';
 import {
+  MetaWebhookIngestionService,
+  type MetaWebhookQueueDispatcher,
+} from './meta.webhook-ingestor.js';
+import {
   embeddedSignupCallbackSchema,
   metaDiagnosticsRequestSchema,
   metaWebhookVerifyQuerySchema,
@@ -102,13 +106,22 @@ export function createMetaRouter(
   return router;
 }
 
-export function createMetaWebhookRouter(env: ApiEnv, logger?: AppLogger): Router {
+export function createMetaWebhookRouter(
+  env: ApiEnv,
+  logger?: AppLogger,
+  ingestDb?: DatabaseService,
+  dispatcher?: MetaWebhookQueueDispatcher,
+): Router {
   const router = Router();
   const dummyClient = new MetaGraphClient({ graphApiVersion: env.META_GRAPH_API_VERSION });
+  const ingestionService = ingestDb
+    ? new MetaWebhookIngestionService(ingestDb, dispatcher, logger)
+    : undefined;
   const controller = new MetaController(
     new MetaService(null as unknown as MetaRepository, dummyClient, env, logger),
     env,
     logger,
+    ingestionService,
   );
 
   router.get('/', validateQuery(metaWebhookVerifyQuerySchema), controller.verifyWebhook);

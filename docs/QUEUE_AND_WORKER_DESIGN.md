@@ -77,3 +77,11 @@ flowchart LR
 - **Retries & DLQ**: Transient failures (network timeouts, 5xx, 429 rate limits) retry with bounded exponential backoff and jitter. Permanent failures (invalid recipient, policy rejection) fail fast without retry loops. Exhausted jobs move to a dead-letter state for inspection and authorized replay.
 - **Per-Tenant & Per-Number Pacing**: Concurrency and rate limiters respect tenant plan quotas and Meta account throughput.
 - **Graceful Shutdown**: Workers listen for `SIGTERM`/`SIGINT`, stop accepting new jobs, allow active jobs to finish within a timeout, and close DB/Redis connections cleanly.
+
+---
+
+## 5. Phase 6 `meta-webhook-events` Implementation
+
+- **Producer (`apps/api/src/modules/meta/meta.webhook-ingestor.ts`)**: Enqueues lightweight `{ webhookEventId, tenantId, provider: 'meta', eventType }` jobs with deterministic `jobId = meta-wh-{webhookEventId}`, `attempts: 5`, exponential backoff (`2000ms`), `removeOnComplete: { count: 1000 }`, `removeOnFail: { count: 5000 }`, and `enableOfflineQueue: false` so Redis outages fail fast without blocking HTTP `200` after PostgreSQL persistence.
+- **Recovery (`POST /api/v1/platform-admin/webhooks/recover`)**: Authorized, CSRF-protected, and audited Platform Admin endpoint recovers `PENDING` events with `dispatched_at IS NULL` and retryable `FAILED` events (`attempt_count < 5`).
+- **Consumer (`apps/worker/src/queues/meta-webhook.queue.ts`)**: Claims events atomically inside `runWithWorkerTenantContext(db, tenantId, ...)` (`app_user`), distinguishes `message` / `status` / `other` events, marks `PROCESSED`, retries transient errors (`FAILED`), and moves permanently malformed or exhausted events to `DEAD_LETTER` (`UnrecoverableError`).

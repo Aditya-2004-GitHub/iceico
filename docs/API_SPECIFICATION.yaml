@@ -173,6 +173,12 @@ paths:
       responses:
         '200':
           description: Membership removed
+  /platform-admin/webhooks/recover:
+    post:
+      summary: Recover pending (undispatched) or retryable failed Meta webhook events (platform admin only, requires CSRF)
+      responses:
+        '200':
+          description: Recovery scan summary returned and audited
   /meta/embedded-signup/config:
     get:
       summary: Get public Meta Embedded Signup configuration (development mode; zero secrets)

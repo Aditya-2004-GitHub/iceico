@@ -16,6 +16,7 @@ import { createAuthRouter } from '../modules/auth/auth.routes.js';
 import { createTenantsRouter } from '../modules/tenants/tenants.routes.js';
 import { createPlatformAdminRouter } from '../modules/platform-admin/platform-admin.routes.js';
 import type { MetaGraphClient } from '../modules/meta/meta.client.js';
+import type { MetaWebhookQueueDispatcher } from '../modules/meta/meta.webhook-ingestor.js';
 import { createMetaRouter, createMetaWebhookRouter } from '../modules/meta/meta.routes.js';
 
 export interface ReadinessChecker {
@@ -45,6 +46,8 @@ export function createV1Router(
   authAuditDb?: DatabaseService,
   platformAdminDb?: DatabaseService,
   metaClient?: MetaGraphClient,
+  ingestDb?: DatabaseService,
+  metaWebhookDispatcher?: MetaWebhookQueueDispatcher,
 ): Router {
   const router = Router();
 
@@ -94,12 +97,18 @@ export function createV1Router(
     router.use('/tenants', createTenantsRouter(prisma, env, db));
   }
   if (prisma && platformAdminDb) {
-    router.use('/platform-admin', createPlatformAdminRouter(prisma, env, platformAdminDb));
+    router.use(
+      '/platform-admin',
+      createPlatformAdminRouter(prisma, env, platformAdminDb, metaWebhookDispatcher, ingestDb),
+    );
   }
   if (prisma && db) {
     router.use('/meta', createMetaRouter(prisma, env, db, logger, metaClient));
   }
-  router.use('/webhooks/meta', createMetaWebhookRouter(env, logger));
+  router.use(
+    '/webhooks/meta',
+    createMetaWebhookRouter(env, logger, ingestDb, metaWebhookDispatcher),
+  );
 
   return router;
 }

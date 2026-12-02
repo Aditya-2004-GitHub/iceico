@@ -12,6 +12,7 @@ import { createApiRateLimiter } from './common/middleware/rate-limit.middleware.
 import { notFoundMiddleware } from './common/middleware/not-found.middleware.js';
 import { createErrorHandlerMiddleware } from './common/middleware/error-handler.middleware.js';
 import type { MetaGraphClient } from './modules/meta/meta.client.js';
+import type { MetaWebhookQueueDispatcher } from './modules/meta/meta.webhook-ingestor.js';
 import { createV1Router, type ReadinessChecker } from './routes/v1.routes.js';
 
 export interface CreateAppOptions {
@@ -22,8 +23,10 @@ export interface CreateAppOptions {
   db?: DatabaseService;
   authAuditDb?: DatabaseService;
   platformAdminDb?: DatabaseService;
+  ingestDb?: DatabaseService;
   mailAdapter?: MailAdapter;
   metaClient?: MetaGraphClient;
+  metaWebhookDispatcher?: MetaWebhookQueueDispatcher;
 }
 
 export function createApp({
@@ -34,8 +37,10 @@ export function createApp({
   db,
   authAuditDb,
   platformAdminDb,
+  ingestDb,
   mailAdapter,
   metaClient,
+  metaWebhookDispatcher,
 }: CreateAppOptions): Express {
   const app = express();
 
@@ -97,6 +102,8 @@ export function createApp({
       authAuditDb,
       platformAdminDb,
       metaClient,
+      ingestDb,
+      metaWebhookDispatcher,
     ),
   );
 

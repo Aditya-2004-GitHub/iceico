@@ -5,6 +5,7 @@ import { getSharedDatabaseService } from '@whatsapp-saas/database';
 import { parseWorkerEnv } from './config/env.js';
 import { createWorkerLogger } from './logger.js';
 import { registerBootstrapWorker } from './queues/bootstrap.queue.js';
+import { registerMetaWebhookWorker } from './queues/meta-webhook.queue.js';
 
 async function bootstrap(): Promise<void> {
   const env = parseWorkerEnv();
@@ -27,8 +28,14 @@ async function bootstrap(): Promise<void> {
   const pong = await redis.ping();
   logger.info({ pong, concurrency: env.WORKER_CONCURRENCY }, 'Worker connected to Redis');
 
-  const worker = registerBootstrapWorker(
+  const bootstrapWorker = registerBootstrapWorker(
     redis as unknown as ConnectionOptions,
+    env.WORKER_CONCURRENCY,
+    logger,
+  );
+  const metaWebhookWorker = registerMetaWebhookWorker(
+    redis as unknown as ConnectionOptions,
+    db,
     env.WORKER_CONCURRENCY,
     logger,
   );
@@ -48,7 +55,7 @@ async function bootstrap(): Promise<void> {
     timer.unref();
 
     try {
-      await worker.close();
+      await Promise.all([bootstrapWorker.close(), metaWebhookWorker.close()]);
       await redis.quit();
       await db.disconnect();
       logger.info('Worker shut down cleanly');

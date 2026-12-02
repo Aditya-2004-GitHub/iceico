@@ -14,6 +14,7 @@ const baseEnv = parseApiEnv({
   APP_DATABASE_URL: 'postgresql://app_user:test@localhost:5433/test',
   AUTH_DATABASE_URL: 'postgresql://auth_system_user:test@localhost:5433/test',
   PLATFORM_ADMIN_DATABASE_URL: 'postgresql://platform_admin_user:test@localhost:5433/test',
+  INGEST_DATABASE_URL: 'postgresql://webhook_ingest_user:test@localhost:5433/test',
 });
 
 const silentLogger = createLogger('silent', 'api-test');
@@ -83,6 +84,7 @@ describe('API Foundation', () => {
       APP_DATABASE_URL: 'postgresql://app_user:test@localhost:5433/test',
       AUTH_DATABASE_URL: 'postgresql://auth_system_user:test@localhost:5433/test',
       PLATFORM_ADMIN_DATABASE_URL: 'postgresql://platform_admin_user:test@localhost:5433/test',
+      INGEST_DATABASE_URL: 'postgresql://webhook_ingest_user:test@localhost:5433/test',
     });
     expect(prodEnv.NODE_ENV).toBe('production');
     expect(prodEnv.cookieSecure).toBe(true);
@@ -93,6 +95,7 @@ describe('API Foundation', () => {
         APP_DATABASE_URL: 'postgresql://app_user:test@localhost:5433/test',
         AUTH_DATABASE_URL: 'postgresql://auth_system_user:test@localhost:5433/test',
         PLATFORM_ADMIN_DATABASE_URL: 'postgresql://platform_admin_user:test@localhost:5433/test',
+        INGEST_DATABASE_URL: 'postgresql://webhook_ingest_user:test@localhost:5433/test',
       }),
     ).toThrow('ACCESS_TOKEN_SECRET must be explicitly configured in production');
 

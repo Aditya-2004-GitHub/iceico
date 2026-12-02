@@ -9,6 +9,12 @@ import {
   validateParams,
   validateQuery,
 } from '../../common/middleware/validate.middleware.js';
+import {
+  MetaWebhookIngestionService,
+  type MetaWebhookQueueDispatcher,
+} from '../meta/meta.webhook-ingestor.js';
+import { buildSuccessResponse } from '../../common/utils/api-response.js';
+import { AppError } from '../../common/errors/app-error.js';
 import { PlatformAdminRepository } from './platform-admin.repository.js';
 import { PlatformAdminService } from './platform-admin.service.js';
 import { PlatformAdminController } from './platform-admin.controller.js';
@@ -26,6 +32,8 @@ export function createPlatformAdminRouter(
   authPrisma: PrismaClient,
   env: ApiEnv,
   platformAdminDb: DatabaseService,
+  metaWebhookDispatcher?: MetaWebhookQueueDispatcher,
+  ingestDb?: DatabaseService,
 ): Router {
   const router = Router();
   const repository = new PlatformAdminRepository(platformAdminDb);
@@ -69,6 +77,30 @@ export function createPlatformAdminRouter(
     validateBody(removeMembershipSchema),
     controller.removeMembership,
   );
+  router.post('/webhooks/recover', requireCsrf, async (req, res) => {
+    if (!ingestDb || !metaWebhookDispatcher) {
+      throw new AppError(
+        503,
+        'WEBHOOK_RECOVERY_UNAVAILABLE',
+        'Webhook ingestion DB or BullMQ dispatcher is not configured',
+      );
+    }
+    const recoveryService = new MetaWebhookIngestionService(ingestDb, metaWebhookDispatcher);
+    const result = await recoveryService.recoverPendingDispatches(50);
+
+    await platformAdminDb.client.auditLog.create({
+      data: {
+        tenantId: null,
+        actorUserId: req.auth!.userId,
+        action: 'platform_admin.webhooks.recovered',
+        resourceType: 'webhook_event',
+        ip: req.ip ?? null,
+        metadataJson: result,
+      },
+    });
+
+    res.status(200).json(buildSuccessResponse(result, String(res.locals.requestId ?? 'unknown')));
+  });
 
   return router;
 }

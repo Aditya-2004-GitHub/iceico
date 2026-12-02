@@ -60,3 +60,10 @@ export interface ApiRootPayload {
   status: 'running';
   documentation: string;
 }
+
+export interface MetaWebhookJobPayload {
+  webhookEventId: string;
+  tenantId: string;
+  provider: 'meta';
+  eventType: string;
+}

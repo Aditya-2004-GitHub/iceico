@@ -97,3 +97,11 @@ Security controls (authentication, RBAC, tenant isolation, Zod validation, webho
 - **Tenant Asset Isolation**: `WhatsappBusinessAccount.metaWabaId` and `PhoneNumber.metaPhoneNumberId` global uniqueness + `app_user` RLS (`withTenantAndUserContext`) map `P2002` conflicts to `409 WHATSAPP_ASSET_CONFLICT` without cross-tenant discovery.
 - **No Plaintext Token Storage**: `credentialRef` stores only `'meta:oauth-pending-kms'` in Phase 5; encrypted token persistence via KMS (`ENCRYPTION_KEY`) is deferred to Phase 6.
 - **Webhook Raw-Body HMAC**: `POST /api/v1/webhooks/meta` verifies `X-Hub-Signature-256` against `req.rawBody` using `META_APP_SECRET` and `crypto.timingSafeEqual`.
+
+---
+
+## 8. Phase 6 Durable Webhook Ingestion Controls
+
+- **Mandatory `webhook_ingest_user` Verification**: API requires `INGEST_DATABASE_URL` and verifies `current_user = 'webhook_ingest_user'` at startup (fail-closed, no `DATABASE_URL` or `app_user` fallback).
+- **Quarantine Policy**: Events with unknown `meta_phone_number_id`/`meta_waba_id` or conflicting WABA/phone mappings are persisted as `QUARANTINED` (`tenant_id = NULL`) and never dispatched to any tenant worker.
+- **No Unauthenticated Replay**: Pending/failed dispatch recovery is restricted to `POST /api/v1/platform-admin/webhooks/recover` (`requireAuth + requirePlatformAdmin + requireCsrf`) with `AuditLog` tracking.

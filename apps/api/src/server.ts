@@ -4,6 +4,10 @@ import { parseApiEnv } from './config/env.js';
 import { createLogger } from './common/logger/logger.js';
 import { createApp } from './app.js';
 import { checkRedisReadiness } from './infrastructure/redis.js';
+import {
+  createBullMqWebhookDispatcher,
+  MetaWebhookIngestionService,
+} from './modules/meta/meta.webhook-ingestor.js';
 
 async function bootstrap(): Promise<void> {
   const env = parseApiEnv();
@@ -20,6 +24,11 @@ async function bootstrap(): Promise<void> {
     logger,
     maxPoolSize: 3,
   });
+  const ingestDb = createDatabaseService({
+    databaseUrl: env.INGEST_DATABASE_URL,
+    logger,
+    maxPoolSize: 5,
+  });
 
   await db.connect();
   await db.verifyRole('app_user');
@@ -27,6 +36,12 @@ async function bootstrap(): Promise<void> {
   await authAuditDb.verifyRole('auth_system_user');
   await platformAdminDb.connect();
   await platformAdminDb.verifyRole('platform_admin_user');
+  await ingestDb.connect();
+  await ingestDb.verifyRole('webhook_ingest_user');
+
+  const metaWebhookQueue = env.REDIS_URL
+    ? createBullMqWebhookDispatcher(env.REDIS_URL, logger)
+    : undefined;
 
   const app = createApp({
     env,
@@ -35,6 +50,8 @@ async function bootstrap(): Promise<void> {
     db,
     authAuditDb,
     platformAdminDb,
+    ingestDb,
+    metaWebhookDispatcher: metaWebhookQueue?.dispatcher,
     readinessChecker: {
       checkPostgres: () => db.checkHealth(),
       checkRedis: (url) => checkRedisReadiness(url),
@@ -48,6 +65,40 @@ async function bootstrap(): Promise<void> {
     );
   });
 
+  let recoveryInFlight = false;
+  const recoveryService = metaWebhookQueue
+    ? new MetaWebhookIngestionService(ingestDb, metaWebhookQueue.dispatcher, logger)
+    : null;
+  const recoveryTimer =
+    recoveryService && env.NODE_ENV !== 'test'
+      ? setInterval(() => {
+          if (recoveryInFlight) return;
+          recoveryInFlight = true;
+          recoveryService
+            .recoverPendingDispatches(50)
+            .then((res) => {
+              if (
+                res.recovered > 0 ||
+                res.staleReclaimed > 0 ||
+                res.staleDeadLettered > 0 ||
+                res.failed > 0
+              ) {
+                logger.info(res, 'Automatic webhook dispatch recovery cycle completed');
+              }
+            })
+            .catch((err) => {
+              logger.warn(
+                { errName: err instanceof Error ? err.name : 'UnknownError' },
+                'Automatic webhook dispatch recovery cycle failed',
+              );
+            })
+            .finally(() => {
+              recoveryInFlight = false;
+            });
+        }, 60_000)
+      : null;
+  recoveryTimer?.unref();
+
   let isShuttingDown = false;
 
   const shutdown = (signal: string): void => {
@@ -55,6 +106,9 @@ async function bootstrap(): Promise<void> {
       return;
     }
     isShuttingDown = true;
+    if (recoveryTimer) {
+      clearInterval(recoveryTimer);
+    }
     logger.info({ signal }, 'Graceful shutdown initiated');
 
     server.close((err) => {
@@ -63,7 +117,13 @@ async function bootstrap(): Promise<void> {
         process.exit(1);
       }
 
-      Promise.all([db.disconnect(), authAuditDb.disconnect(), platformAdminDb.disconnect()])
+      Promise.all([
+        db.disconnect(),
+        authAuditDb.disconnect(),
+        platformAdminDb.disconnect(),
+        ingestDb.disconnect(),
+        metaWebhookQueue?.close() ?? Promise.resolve(),
+      ])
         .then(() => {
           logger.info('HTTP server and databases closed cleanly');
           process.exit(0);
