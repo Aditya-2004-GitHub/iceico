@@ -70,3 +70,18 @@ Standard error codes include `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `VALIDATI
 | **Usage & Billing**     | `GET /usage`, `GET /billing/subscription`, `POST /billing/checkout`, `POST /webhooks/billing`                                                                                                                                                                                                                                                                                                            | Session / Provider Sig                                            |
 | **Platform Admin**      | `GET /platform-admin/overview`, `GET /platform-admin/tenants`, `GET /platform-admin/tenants/:tenantId`, `PATCH /platform-admin/tenants/:tenantId/status`, `GET /platform-admin/tenants/:tenantId/memberships`, `PATCH /platform-admin/tenants/:tenantId/memberships/:membershipId/status`, `DELETE /platform-admin/tenants/:tenantId/memberships/:membershipId`, `POST /platform-admin/webhooks/recover` | Session Cookie + `isPlatformAdmin` + CSRF + `platform_admin_user` |
 | **Meta Webhooks**       | `GET /webhooks/meta` (verify), `POST /webhooks/meta` (events)                                                                                                                                                                                                                                                                                                                                            | Meta Verify Token / HMAC                                          |
+
+## Phase 7 Endpoints: Contacts, Consent, Groups & Templates
+
+- `GET /api/v1/contacts` (`contacts:read`) — Paginated contact list with search, status (`active|archived|all`), `consentStatus`, and `groupId` filters.
+- `POST /api/v1/contacts` (`contacts:write`, CSRF) — Create contact with normalized E.164 phone; initial consent is always `UNKNOWN`.
+- `GET /api/v1/contacts/:contactId` (`contacts:read`) — Contact details, consent history, and marketing/transactional suppression check.
+- `PATCH /api/v1/contacts/:contactId` (`contacts:write`, CSRF) — Update contact profile fields.
+- `POST /api/v1/contacts/:contactId/archive` & `/restore` (`contacts:write`, CSRF) — Soft archive/restore contact.
+- `POST /api/v1/contacts/:contactId/consent` (`contacts:write`, CSRF) — Record explicit `OPTED_IN` or `OPTED_OUT` consent with idempotency and append-only `ConsentRecord`.
+- `GET /api/v1/contacts/:contactId/consent` & `/suppression` (`contacts:read`) — View consent history and suppression policy evaluation.
+- `POST /api/v1/contacts/import` (`contacts:write`, CSRF, rate-limited) — CSV validation (`dryRun: true`) and batch import (`UNKNOWN` consent).
+- `GET /api/v1/contacts/export` (`contacts:write`, rate-limited) — Authorized CSV export with formula-injection neutralization.
+- `GET/POST /api/v1/groups`, `GET/PATCH /api/v1/groups/:groupId`, `POST /api/v1/groups/:groupId/archive|restore`, `GET/POST /api/v1/groups/:groupId/members`, `DELETE /api/v1/groups/:groupId/members/:contactId` — Tenant-scoped contact groups and membership management.
+- `GET /api/v1/templates` (`templates:read`) — List synced Meta templates filtered by `wabaId`, `language`, `category`, `status`, and `search`.
+- `POST /api/v1/templates/sync` (`tenants:manage`, CSRF, rate-limited) — Synchronize templates from the tenant's connected Meta WABA with cursor pagination.

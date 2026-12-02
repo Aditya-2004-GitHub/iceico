@@ -23,6 +23,32 @@ import { AuthService } from '../../core/services/auth.service';
         <li class="nav-item">
           <a
             class="nav-link text-white"
+            routerLink="/contacts"
+            routerLinkActive="active bg-success"
+          >
+            <i class="fa-solid fa-address-book me-2"></i>
+            Contacts
+          </a>
+        </li>
+        <li class="nav-item">
+          <a class="nav-link text-white" routerLink="/groups" routerLinkActive="active bg-success">
+            <i class="fa-solid fa-layer-group me-2"></i>
+            Groups
+          </a>
+        </li>
+        <li class="nav-item">
+          <a
+            class="nav-link text-white"
+            routerLink="/templates"
+            routerLinkActive="active bg-success"
+          >
+            <i class="fa-solid fa-file-lines me-2"></i>
+            Templates
+          </a>
+        </li>
+        <li class="nav-item">
+          <a
+            class="nav-link text-white"
             routerLink="/meta-setup"
             routerLinkActive="active bg-success"
           >

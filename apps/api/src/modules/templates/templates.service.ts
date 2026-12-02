@@ -1,0 +1,82 @@
+import type { TemplateSyncResultDto } from '@whatsapp-saas/shared-types';
+import type { ApiEnv } from '../../config/env.js';
+import type { AppLogger } from '../../common/logger/logger.js';
+import { AppError } from '../../common/errors/app-error.js';
+import type { MetaGraphClient } from '../meta/meta.client.js';
+import { decryptMetaCredential } from '../meta/meta.credentials.js';
+import type { TemplatesRepository } from './templates.repository.js';
+
+export class TemplatesService {
+  constructor(
+    private readonly repository: TemplatesRepository,
+    private readonly metaClient: MetaGraphClient,
+    private readonly env: ApiEnv,
+    private readonly logger?: AppLogger,
+  ) {}
+
+  async syncTemplates(
+    tenantId: string,
+    userId: string,
+    wabaId?: string,
+    ip?: string,
+  ): Promise<TemplateSyncResultDto> {
+    const waba = await this.repository.findTrustedWaba(tenantId, userId, wabaId);
+
+    let accessToken = decryptMetaCredential(
+      waba.credentialRef,
+      this.env.META_TOKEN_ENCRYPTION_KEY ?? this.env.ACCESS_TOKEN_SECRET,
+      this.env.META_TOKEN_ENCRYPTION_KEY_PREVIOUS,
+    );
+    if (
+      !accessToken &&
+      (this.env.NODE_ENV === 'development' || this.env.NODE_ENV === 'test') &&
+      this.env.META_TEST_ACCESS_TOKEN &&
+      this.env.META_TEST_WABA_ID === waba.metaWabaId
+    ) {
+      accessToken = this.env.META_TEST_ACCESS_TOKEN;
+    }
+
+    if (!accessToken) {
+      throw new AppError(
+        422,
+        'META_CREDENTIAL_UNAVAILABLE',
+        'Connected WhatsApp Business Account does not have an active Meta credential; reconnect via Embedded Signup.',
+      );
+    }
+
+    const syncedAt = new Date();
+    const fetched = await this.metaClient.listMessageTemplates(waba.metaWabaId, accessToken);
+    const { createdCount, updatedCount } = await this.repository.upsertSyncedTemplates({
+      tenantId,
+      userId,
+      wabaId: waba.id,
+      metaWabaId: waba.metaWabaId,
+      templates: fetched.templates,
+      syncedAt,
+      ip,
+    });
+
+    this.logger?.info(
+      {
+        tenantId,
+        wabaId: waba.id,
+        metaWabaId: waba.metaWabaId,
+        pagesFetched: fetched.pagesFetched,
+        fetchedCount: fetched.templates.length,
+        createdCount,
+        updatedCount,
+      },
+      'Synchronized WhatsApp message templates from Meta',
+    );
+
+    return {
+      wabaId: waba.id,
+      metaWabaId: waba.metaWabaId,
+      pagesFetched: fetched.pagesFetched,
+      fetchedCount: fetched.templates.length,
+      createdCount,
+      updatedCount,
+      syncedAt: syncedAt.toISOString(),
+    };
+  }
+}

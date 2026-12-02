@@ -48,6 +48,8 @@ export const apiEnvSchema = z.object({
     .default('v4'),
   META_WEBHOOK_VERIFY_TOKEN: z.string().trim().optional(),
   META_OAUTH_REDIRECT_URI: z.string().url().optional(),
+  META_TOKEN_ENCRYPTION_KEY: z.string().min(32).optional(),
+  META_TOKEN_ENCRYPTION_KEY_PREVIOUS: z.string().min(32).optional(),
   META_TEST_ACCESS_TOKEN: z.string().trim().optional(),
   META_TEST_WABA_ID: z.string().trim().optional(),
   META_TEST_PHONE_NUMBER_ID: z.string().trim().optional(),
@@ -75,6 +77,16 @@ export function parseApiEnv(raw: Record<string, string | undefined> = process.en
     parsed.data.ACCESS_TOKEN_SECRET === 'dev_only_local_access_token_secret_32_chars_min'
   ) {
     throw new Error('ACCESS_TOKEN_SECRET must be explicitly configured in production');
+  }
+
+  if (
+    parsed.data.NODE_ENV === 'production' &&
+    Boolean(parsed.data.META_APP_ID || parsed.data.META_APP_SECRET || parsed.data.META_CONFIG_ID) &&
+    !parsed.data.META_TOKEN_ENCRYPTION_KEY
+  ) {
+    throw new Error(
+      'META_TOKEN_ENCRYPTION_KEY must be explicitly configured in production when Meta integration is enabled',
+    );
   }
 
   const cookieSecure =

@@ -113,6 +113,7 @@ export class MetaRepository {
     userId: string;
     metaWabaId: string;
     displayName: string;
+    credentialRef?: string;
     metadataJson: Record<string, unknown>;
     phoneNumbers: Array<{
       metaPhoneNumberId: string;
@@ -134,7 +135,7 @@ export class MetaRepository {
               data: {
                 displayName: params.displayName,
                 status: WabaStatus.CONNECTED,
-                credentialRef: 'meta:oauth-pending-kms',
+                credentialRef: params.credentialRef ?? 'meta:oauth-pending-kms',
                 metadataJson: params.metadataJson as Prisma.InputJsonValue,
               },
             })
@@ -144,7 +145,7 @@ export class MetaRepository {
                 metaWabaId: params.metaWabaId,
                 displayName: params.displayName,
                 status: WabaStatus.CONNECTED,
-                credentialRef: 'meta:oauth-pending-kms',
+                credentialRef: params.credentialRef ?? 'meta:oauth-pending-kms',
                 metadataJson: params.metadataJson as Prisma.InputJsonValue,
               },
             });

@@ -25,3 +25,9 @@ No release or pilot launch may proceed unless all of the following pass:
 5. **Campaign Control**: Pausing a campaign halts further recipient dispatch.
 6. **Resilience**: Temporary provider errors retry with backoff; permanent errors are recorded without infinite retries; Redis restarts recover pending work from PostgreSQL `outbox_events` and undispatched `webhook_events` (`dispatched_at IS NULL` via `POST /platform-admin/webhooks/recover`).
 7. **CI Gate**: Lint, TypeScript typecheck, unit tests, integration tests, and production builds pass cleanly.
+
+## Phase 7 Test Coverage
+
+- **Database (`packages/database`)**: RLS isolation on `contacts`, `contact_groups`, `contact_group_members`, `consent_records`, `message_templates`, unique `(tenant_id, phone_e164)`, composite FK denial, and append-only `consent_records` (`UPDATE` denied).
+- **API (`apps/api/src/__tests__/phase7.integration.test.ts`)**: Contacts CRUD, E.164 normalization, CSV dry-run/import/export, consent transitions/idempotency/suppression, groups membership & cross-tenant isolation, and Meta template sync pagination & WABA ownership.
+- **Frontend (`apps/web/src/app/features/phase7.spec.ts`)**: Component tests for `ContactsListComponent`, `ContactDetailComponent`, `GroupsListComponent`, and `TemplatesListComponent`.

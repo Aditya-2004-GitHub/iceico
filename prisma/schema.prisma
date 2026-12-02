@@ -364,17 +364,19 @@ model PhoneNumber {
 }
 
 model MessageTemplate {
-  id             String         @id @default(uuid()) @db.Uuid
-  tenantId       String         @map("tenant_id") @db.Uuid
-  wabaId         String         @map("waba_id") @db.Uuid
-  metaTemplateId String?        @map("meta_template_id") @db.VarChar(64)
-  name           String         @db.VarChar(160)
-  language       String         @db.VarChar(32)
-  category       String         @db.VarChar(64)
-  status         TemplateStatus @default(DRAFT)
-  componentsJson Json           @default("[]") @map("components_json") @db.JsonB
-  createdAt      DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt      DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id                   String         @id @default(uuid()) @db.Uuid
+  tenantId             String         @map("tenant_id") @db.Uuid
+  wabaId               String         @map("waba_id") @db.Uuid
+  metaTemplateId       String?        @map("meta_template_id") @db.VarChar(64)
+  name                 String         @db.VarChar(160)
+  language             String         @db.VarChar(32)
+  category             String         @db.VarChar(64)
+  status               TemplateStatus @default(DRAFT)
+  componentsJson       Json           @default("[]") @map("components_json") @db.JsonB
+  providerMetadataJson Json           @default("{}") @map("provider_metadata_json") @db.JsonB
+  lastSyncedAt         DateTime?      @map("last_synced_at") @db.Timestamptz(6)
+  createdAt            DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   tenant    Tenant                  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   waba      WhatsappBusinessAccount @relation(fields: [tenantId, wabaId], references: [tenantId, id], onDelete: Cascade)
@@ -383,6 +385,7 @@ model MessageTemplate {
   @@unique([tenantId, id])
   @@unique([wabaId, name, language])
   @@index([tenantId, status])
+  @@index([tenantId, wabaId, language, category])
   @@map("message_templates")
 }
 
@@ -391,15 +394,19 @@ model MessageTemplate {
 // ============================================================================
 
 model Contact {
-  id             String        @id @default(uuid()) @db.Uuid
-  tenantId       String        @map("tenant_id") @db.Uuid
-  phoneE164      String        @map("phone_e164") @db.VarChar(24)
-  name           String?       @db.VarChar(160)
-  attributesJson Json          @default("{}") @map("attributes_json") @db.JsonB
-  consentStatus  ConsentStatus @default(UNKNOWN) @map("consent_status")
-  createdAt      DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt      DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
-  deletedAt      DateTime?     @map("deleted_at") @db.Timestamptz(6)
+  id                String        @id @default(uuid()) @db.Uuid
+  tenantId          String        @map("tenant_id") @db.Uuid
+  phoneE164         String        @map("phone_e164") @db.VarChar(24)
+  name              String?       @db.VarChar(160)
+  email             String?       @db.VarChar(255)
+  source            String        @default("manual") @db.VarChar(80)
+  attributesJson    Json          @default("{}") @map("attributes_json") @db.JsonB
+  consentStatus     ConsentStatus @default(UNKNOWN) @map("consent_status")
+  lastConsentAt     DateTime?     @map("last_consent_at") @db.Timestamptz(6)
+  lastConsentSource String?       @map("last_consent_source") @db.VarChar(120)
+  createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt         DateTime?     @map("deleted_at") @db.Timestamptz(6)
 
   tenant             Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   groupMemberships   ContactGroupMember[]
@@ -410,16 +417,19 @@ model Contact {
   @@unique([tenantId, id])
   @@unique([tenantId, phoneE164])
   @@index([tenantId, createdAt(sort: Desc)])
+  @@index([tenantId, deletedAt, createdAt(sort: Desc)])
+  @@index([tenantId, consentStatus])
   @@map("contacts")
 }
 
 model ContactGroup {
-  id          String   @id @default(uuid()) @db.Uuid
-  tenantId    String   @map("tenant_id") @db.Uuid
-  name        String   @db.VarChar(120)
-  description String?  @db.VarChar(255)
-  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id          String    @id @default(uuid()) @db.Uuid
+  tenantId    String    @map("tenant_id") @db.Uuid
+  name        String    @db.VarChar(120)
+  description String?   @db.VarChar(255)
+  archivedAt  DateTime? @map("archived_at") @db.Timestamptz(6)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   tenant  Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   members ContactGroupMember[]
@@ -427,6 +437,7 @@ model ContactGroup {
   @@unique([tenantId, id])
   @@unique([tenantId, name])
   @@index([tenantId])
+  @@index([tenantId, archivedAt])
   @@map("contact_groups")
 }
 

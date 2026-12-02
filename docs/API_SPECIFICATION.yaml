@@ -431,3 +431,56 @@ components:
                   $ref: '#/components/schemas/DependencyStatus'
         meta:
           $ref: '#/components/schemas/ApiMeta'
+
+  /api/v1/contacts:
+    get:
+      summary: List tenant contacts with search, filters, and pagination
+      responses:
+        '200':
+          description: Paginated contacts list
+    post:
+      summary: Create a tenant contact (initial consent UNKNOWN)
+      responses:
+        '201':
+          description: Created contact
+  /api/v1/contacts/import:
+    post:
+      summary: Validate or import contacts via CSV
+      responses:
+        '200':
+          description: CSV import preview or result
+  /api/v1/contacts/export:
+    get:
+      summary: Export authorized tenant contacts as CSV
+      responses:
+        '200':
+          description: CSV file download
+  /api/v1/contacts/{contactId}/consent:
+    post:
+      summary: Record explicit OPTED_IN or OPTED_OUT consent event
+      responses:
+        '200':
+          description: Consent recorded
+  /api/v1/groups:
+    get:
+      summary: List tenant contact groups
+      responses:
+        '200':
+          description: Paginated groups list
+    post:
+      summary: Create a tenant contact group
+      responses:
+        '201':
+          description: Created group
+  /api/v1/templates:
+    get:
+      summary: List synced WhatsApp message templates
+      responses:
+        '200':
+          description: Paginated templates list
+  /api/v1/templates/sync:
+    post:
+      summary: Synchronize templates from connected Meta WABA
+      responses:
+        '200':
+          description: Template sync summary

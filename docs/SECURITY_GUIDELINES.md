@@ -105,3 +105,9 @@ Security controls (authentication, RBAC, tenant isolation, Zod validation, webho
 - **Mandatory `webhook_ingest_user` Verification**: API requires `INGEST_DATABASE_URL` and verifies `current_user = 'webhook_ingest_user'` at startup (fail-closed, no `DATABASE_URL` or `app_user` fallback).
 - **Quarantine Policy**: Events with unknown `meta_phone_number_id`/`meta_waba_id` or conflicting WABA/phone mappings are persisted as `QUARANTINED` (`tenant_id = NULL`) and never dispatched to any tenant worker.
 - **No Unauthenticated Replay**: Pending/failed dispatch recovery is restricted to `POST /api/v1/platform-admin/webhooks/recover` (`requireAuth + requirePlatformAdmin + requireCsrf`) with `AuditLog` tracking.
+
+## Phase 7 Security Controls: Consent, CSV Hygiene & Meta Credentials
+
+- **Explicit Consent & Append-Only History**: Creating or importing contacts and adding/removing group members never grants `OPTED_IN` consent. `consent_records` has `UPDATE` revoked for `app_user` to guarantee an immutable history.
+- **CSV Export Neutralization**: Non-phone text cells starting with `=`, `+`, `-`, `@`, tab, or CR are neutralized on export to prevent spreadsheet formula injection.
+- **Meta WABA Credentials**: Exchanged Embedded Signup access tokens are encrypted at rest with AES-256-GCM (`enc:v1:...`), never logged, and never returned in API responses.

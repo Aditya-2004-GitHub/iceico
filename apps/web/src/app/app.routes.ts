@@ -22,6 +22,54 @@ export const routes: Routes = [
           import('./features/dashboard/dashboard.component').then((m) => m.DashboardComponent),
       },
       {
+        path: 'contacts',
+        loadComponent: () =>
+          import('./features/contacts/contacts-list.component').then(
+            (m) => m.ContactsListComponent,
+          ),
+      },
+      {
+        path: 'contacts/new',
+        loadComponent: () =>
+          import('./features/contacts/contact-form.component').then((m) => m.ContactFormComponent),
+      },
+      {
+        path: 'contacts/import',
+        loadComponent: () =>
+          import('./features/contacts/contact-import.component').then(
+            (m) => m.ContactImportComponent,
+          ),
+      },
+      {
+        path: 'contacts/:contactId',
+        loadComponent: () =>
+          import('./features/contacts/contact-detail.component').then(
+            (m) => m.ContactDetailComponent,
+          ),
+      },
+      {
+        path: 'contacts/:contactId/edit',
+        loadComponent: () =>
+          import('./features/contacts/contact-form.component').then((m) => m.ContactFormComponent),
+      },
+      {
+        path: 'groups',
+        loadComponent: () =>
+          import('./features/groups/groups-list.component').then((m) => m.GroupsListComponent),
+      },
+      {
+        path: 'groups/:groupId',
+        loadComponent: () =>
+          import('./features/groups/group-detail.component').then((m) => m.GroupDetailComponent),
+      },
+      {
+        path: 'templates',
+        loadComponent: () =>
+          import('./features/templates/templates-list.component').then(
+            (m) => m.TemplatesListComponent,
+          ),
+      },
+      {
         path: 'meta-setup',
         loadComponent: () =>
           import('./features/meta-setup/meta-setup.component').then((m) => m.MetaSetupComponent),

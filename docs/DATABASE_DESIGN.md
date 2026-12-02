@@ -159,3 +159,12 @@
 - **Scoped RLS Updates**:
   - `whatsapp_business_accounts` and `phone_numbers`: `SELECT` allows `tenant_id = current_tenant_id OR CURRENT_USER = 'webhook_ingest_user'` so ingestion can resolve `meta_phone_number_id` -> `meta_waba_id` -> `tenant_id`; `INSERT`/`UPDATE`/`DELETE` remain strictly `tenant_id = current_tenant_id`.
   - `webhook_events`: `UPDATE` allows `(CURRENT_USER = 'app_user' AND tenant_id = current_tenant_id)` so the tenant-scoped worker can claim and finalize its own tenant's events.
+
+## Phase 7 Additions: Contacts, Consent, Groups & Templates
+
+Migration `20261202140000_phase7_contacts_consent_groups_templates` extends:
+
+- `contacts`: `email`, `source`, `last_consent_at`, `last_consent_source`, plus indexes `(tenant_id, deleted_at, created_at DESC)` and `(tenant_id, consent_status)`.
+- `contact_groups`: `archived_at`, plus index `(tenant_id, archived_at)`.
+- `message_templates`: `provider_metadata_json`, `last_synced_at`, plus index `(tenant_id, waba_id, language, category)`.
+- `consent_records`: `REVOKE UPDATE ON TABLE "consent_records" FROM app_user` enforces append-only historical consent records.

@@ -97,3 +97,8 @@ sequenceDiagram
 | **5. Shared System / Platform Config (3)** | `Tenant`, `Permission`, `Plan`                                                                                                                                                                                                                                                                                                                | `Permission` & `Plan` are read-only for `app_user` (`REVOKE INSERT, UPDATE, DELETE`). `Tenant` is resolved via verified `TenantMembership` or `platform_admin` operations without exposing `settings_json` in unrestricted queries.                                                                                                                                              |
 
 - **Runtime Connection Separation**: Neither API nor worker falls back to `DATABASE_URL`. Both verify `current_user = 'app_user'` at startup, and API verifies `current_user = 'auth_system_user'` for global auth audit logging.
+
+## Phase 7: Contacts, Consent, Groups & Templates Isolation
+
+- All Phase 7 endpoints derive `tenantId` exclusively from `req.tenant.tenantId` (never from request body/params) and execute inside `withTenantAndUserContext(tenantId, userId)`.
+- Composite foreign keys (`(tenant_id, group_id)`, `(tenant_id, contact_id)`, `(tenant_id, waba_id)`) plus PostgreSQL RLS prevent cross-tenant group memberships and template associations.

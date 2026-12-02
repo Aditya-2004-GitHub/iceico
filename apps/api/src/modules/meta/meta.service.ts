@@ -3,6 +3,7 @@ import type { ApiEnv } from '../../config/env.js';
 import type { AppLogger } from '../../common/logger/logger.js';
 import { AppError, ValidationError } from '../../common/errors/app-error.js';
 import type { MetaGraphClient, MetaPhoneNumberInfo } from './meta.client.js';
+import { encryptMetaCredential } from './meta.credentials.js';
 import { signOAuthState, verifyOAuthState } from './meta.state.js';
 import type { ConnectedWabaDto, MetaRepository } from './meta.repository.js';
 import type { EmbeddedSignupCallbackDto, MetaDiagnosticsRequestDto } from './meta.schema.js';
@@ -178,6 +179,10 @@ export class MetaService {
       userId,
       metaWabaId: wabaInfo.id,
       displayName: wabaInfo.name,
+      credentialRef: encryptMetaCredential(
+        tokenResult.accessToken,
+        this.env.META_TOKEN_ENCRYPTION_KEY ?? this.env.ACCESS_TOKEN_SECRET,
+      ),
       metadataJson: {
         mode: 'development',
         graphApiVersion: this.env.META_GRAPH_API_VERSION,

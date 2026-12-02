@@ -972,4 +972,105 @@ describe('PostgreSQL Row-Level Security (RLS), Privileged Roles & Concurrency In
 
     await adminDb.client.webhookEvent.deleteMany({ where: { id: { in: [evA.id, evB.id] } } });
   });
+
+  it('enforces Phase 7 RLS isolation, unique contacts, composite group/template FKs, and append-only consent_records', async () => {
+    const [tenantA, tenantB] = await Promise.all([
+      adminDb.client.tenant.create({
+        data: { name: `P7 Tenant A ${suffix}`, slug: `p7-a-${suffix}` },
+      }),
+      adminDb.client.tenant.create({
+        data: { name: `P7 Tenant B ${suffix}`, slug: `p7-b-${suffix}` },
+      }),
+    ]);
+    createdTenantIds.push(tenantA.id, tenantB.id);
+
+    const [contactA, contactB, groupA, wabaA] = await Promise.all([
+      adminDb.client.contact.create({
+        data: { tenantId: tenantA.id, phoneE164: '+919800000001', name: 'A1' },
+      }),
+      adminDb.client.contact.create({
+        data: { tenantId: tenantB.id, phoneE164: '+919800000001', name: 'B1' },
+      }),
+      adminDb.client.contactGroup.create({
+        data: { tenantId: tenantA.id, name: `Group A ${suffix}` },
+      }),
+      adminDb.client.whatsappBusinessAccount.create({
+        data: { tenantId: tenantA.id, metaWabaId: `p7_waba_${suffix}`, displayName: 'WABA A' },
+      }),
+    ]);
+
+    // Same phoneE164 allowed in separate tenants, blocked within same tenant
+    await expect(
+      appDb.withTenantContext(tenantA.id, (tx) =>
+        tx.contact.create({
+          data: { tenantId: tenantA.id, phoneE164: '+919800000001', name: 'Dup A1' },
+        }),
+      ),
+    ).rejects.toThrow(/Unique constraint/i);
+
+    // Cross-tenant group membership blocked by composite FK + RLS
+    await expect(
+      appDb.withTenantContext(tenantA.id, (tx) =>
+        tx.contactGroupMember.create({
+          data: { tenantId: tenantA.id, groupId: groupA.id, contactId: contactB.id },
+        }),
+      ),
+    ).rejects.toThrow();
+
+    // Cross-tenant template creation against Tenant A WABA blocked
+    await expect(
+      appDb.withTenantContext(tenantB.id, (tx) =>
+        tx.messageTemplate.create({
+          data: {
+            tenantId: tenantB.id,
+            wabaId: wabaA.id,
+            name: 'cross_tenant_tpl',
+            language: 'en_US',
+            category: 'UTILITY',
+          },
+        }),
+      ),
+    ).rejects.toThrow();
+
+    // ConsentRecord is append-only for app_user (UPDATE revoked)
+    const consent = await appDb.withTenantContext(tenantA.id, (tx) =>
+      tx.consentRecord.create({
+        data: {
+          tenantId: tenantA.id,
+          contactId: contactA.id,
+          purpose: 'whatsapp_marketing',
+          status: 'OPTED_IN',
+          source: 'web_form',
+        },
+      }),
+    );
+
+    await expect(
+      appDb.withTenantContext(tenantA.id, (tx) =>
+        tx.consentRecord.update({
+          where: { id: consent.id },
+          data: { status: 'OPTED_OUT' },
+        }),
+      ),
+    ).rejects.toThrow(/permission denied/i);
+
+    await expect(
+      appDb.withTenantContext(tenantA.id, (tx) =>
+        tx.consentRecord.delete({
+          where: { id: consent.id },
+        }),
+      ),
+    ).rejects.toThrow(/permission denied/i);
+
+    // Tenant B cannot see Tenant A's contacts, groups, or consent records
+    const tenantBVisible = await appDb.withTenantContext(tenantB.id, async (tx) => {
+      const contacts = await tx.contact.findMany({ where: { id: contactA.id } });
+      const groups = await tx.contactGroup.findMany({ where: { id: groupA.id } });
+      const consents = await tx.consentRecord.findMany({ where: { id: consent.id } });
+      return { contacts, groups, consents };
+    });
+    expect(tenantBVisible.contacts).toHaveLength(0);
+    expect(tenantBVisible.groups).toHaveLength(0);
+    expect(tenantBVisible.consents).toHaveLength(0);
+  });
 });

@@ -53,6 +53,22 @@ export interface SendTemplateMessageResult {
   messageStatus?: string;
 }
 
+export interface MetaTemplateInfo {
+  id: string;
+  name: string;
+  language: string;
+  category: string;
+  status: string;
+  components: unknown[];
+  qualityScore?: unknown;
+  rejectedReason?: string;
+}
+
+export interface ListMessageTemplatesResult {
+  templates: MetaTemplateInfo[];
+  pagesFetched: number;
+}
+
 interface MetaErrorEnvelope {
   error?: {
     message?: string;
@@ -365,5 +381,164 @@ export class MetaGraphClient {
       messageId,
       messageStatus: raw.messages?.[0]?.message_status,
     };
+  }
+
+  /**
+   * Lists WhatsApp message templates for a WABA using cursor pagination.
+   * Handles Meta rate limits and transient 5xx errors with bounded backoff.
+   */
+  async listMessageTemplates(
+    wabaId: string,
+    accessToken: string,
+    options?: { limit?: number; maxPages?: number; retryDelayMs?: number },
+  ): Promise<ListMessageTemplatesResult> {
+    if (!wabaId.trim() || !accessToken.trim()) {
+      throw new AppError(400, 'META_CONFIG_INVALID', 'wabaId and accessToken are required');
+    }
+
+    const limit = Math.min(Math.max(options?.limit ?? 100, 1), 250);
+    const maxPages = Math.min(Math.max(options?.maxPages ?? 20, 1), 100);
+    const retryDelayMs = options?.retryDelayMs ?? 300;
+    const rateLimitCodes = new Set([4, 17, 32, 613, 80007]);
+
+    const templates: MetaTemplateInfo[] = [];
+    let afterCursor: string | undefined;
+    let pagesFetched = 0;
+
+    while (pagesFetched < maxPages) {
+      const params = new URLSearchParams({
+        fields: 'id,name,language,category,status,components,quality_score,rejected_reason',
+        limit: String(limit),
+      });
+      if (afterCursor) {
+        params.set('after', afterCursor);
+      }
+
+      const url = `${this.baseUrl}/${encodeURIComponent(wabaId)}/message_templates?${params.toString()}`;
+      type MetaTemplatesPage = {
+        data?: Array<{
+          id?: string;
+          name?: string;
+          language?: string;
+          category?: string;
+          status?: string;
+          components?: unknown[];
+          quality_score?: unknown;
+          rejected_reason?: string;
+        }>;
+        paging?: {
+          cursors?: { after?: string };
+          next?: string;
+        };
+      };
+      let pageBody: MetaTemplatesPage | undefined;
+
+      for (let attempt = 0; attempt <= 2; attempt += 1) {
+        let response: Response;
+        try {
+          response = await this.fetchFn(url, {
+            method: 'GET',
+            headers: { Authorization: `Bearer ${accessToken}` },
+            signal: AbortSignal.timeout(this.timeoutMs),
+          });
+        } catch (error) {
+          if (attempt < 2) {
+            await new Promise((r) => setTimeout(r, retryDelayMs * (attempt + 1)));
+            continue;
+          }
+          if (
+            error instanceof Error &&
+            (error.name === 'TimeoutError' || error.name === 'AbortError')
+          ) {
+            throw new AppError(504, 'META_API_TIMEOUT', 'Meta Graph API request timed out');
+          }
+          throw new AppError(502, 'META_API_NETWORK_ERROR', 'Unable to reach Meta Graph API');
+        }
+
+        let parsed: unknown;
+        try {
+          parsed = await response.json();
+        } catch {
+          throw new AppError(
+            502,
+            'META_API_INVALID_RESPONSE',
+            'Meta Graph API returned non-JSON body',
+          );
+        }
+
+        if (!response.ok) {
+          const metaErr = (parsed as MetaErrorEnvelope)?.error;
+          const isRateLimited =
+            response.status === 429 ||
+            (metaErr?.code !== undefined && rateLimitCodes.has(metaErr.code));
+          const isTransient = response.status >= 500 || isRateLimited;
+
+          if (isTransient && attempt < 2) {
+            const retryAfterHeader = response.headers.get('retry-after');
+            let delayMs = retryDelayMs * (attempt + 1);
+            if (retryAfterHeader) {
+              const seconds = Number(retryAfterHeader);
+              if (Number.isFinite(seconds) && seconds >= 0) {
+                if (seconds * 1000 > 10_000) {
+                  throw new AppError(
+                    429,
+                    'META_RATE_LIMITED',
+                    `Meta Graph API rate limited (Retry-After ${seconds}s)`,
+                  );
+                }
+                delayMs = Math.max(delayMs, seconds * 1000);
+              }
+            }
+            await new Promise((r) => setTimeout(r, delayMs));
+            continue;
+          }
+
+          const safeMessage = metaErr?.message ?? `Meta Graph API returned HTTP ${response.status}`;
+          if (isRateLimited) {
+            throw new AppError(429, 'META_RATE_LIMITED', safeMessage);
+          }
+          throw new AppError(502, 'META_API_ERROR', safeMessage, [
+            {
+              code: metaErr?.code !== undefined ? String(metaErr.code) : String(response.status),
+              message: safeMessage,
+            },
+          ]);
+        }
+
+        pageBody = parsed as MetaTemplatesPage;
+        break;
+      }
+
+      if (!pageBody || !Array.isArray(pageBody.data)) {
+        throw new AppError(
+          502,
+          'META_API_INVALID_RESPONSE',
+          'Meta templates response missing data array',
+        );
+      }
+
+      pagesFetched += 1;
+      for (const item of pageBody.data) {
+        if (!item.name || !item.language) continue;
+        templates.push({
+          id: item.id ?? `${item.name}:${item.language}`,
+          name: item.name,
+          language: item.language,
+          category: item.category ?? 'UTILITY',
+          status: item.status ?? 'PENDING',
+          components: Array.isArray(item.components) ? item.components : [],
+          qualityScore: item.quality_score,
+          rejectedReason: item.rejected_reason,
+        });
+      }
+
+      const nextCursor = pageBody.paging?.cursors?.after;
+      if (!pageBody.paging?.next || !nextCursor || nextCursor === afterCursor) {
+        break;
+      }
+      afterCursor = nextCursor;
+    }
+
+    return { templates, pagesFetched };
   }
 }

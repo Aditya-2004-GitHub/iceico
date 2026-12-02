@@ -18,6 +18,9 @@ import { createPlatformAdminRouter } from '../modules/platform-admin/platform-ad
 import type { MetaGraphClient } from '../modules/meta/meta.client.js';
 import type { MetaWebhookQueueDispatcher } from '../modules/meta/meta.webhook-ingestor.js';
 import { createMetaRouter, createMetaWebhookRouter } from '../modules/meta/meta.routes.js';
+import { createContactsRouter } from '../modules/contacts/contacts.routes.js';
+import { createGroupsRouter } from '../modules/groups/groups.routes.js';
+import { createTemplatesRouter } from '../modules/templates/templates.routes.js';
 
 export interface ReadinessChecker {
   checkPostgres: (url: string | undefined) => Promise<DependencyCheckResult>;
@@ -104,6 +107,9 @@ export function createV1Router(
   }
   if (prisma && db) {
     router.use('/meta', createMetaRouter(prisma, env, db, logger, metaClient));
+    router.use('/contacts', createContactsRouter(prisma, env, db, logger));
+    router.use('/groups', createGroupsRouter(prisma, env, db));
+    router.use('/templates', createTemplatesRouter(prisma, env, db, logger, metaClient));
   }
   router.use(
     '/webhooks/meta',
