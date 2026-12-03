@@ -106,7 +106,12 @@ export class LoginComponent {
       next: (user) => {
         this.submitting.set(false);
         const redirect = this.route.snapshot.queryParamMap.get('redirect');
-        if (redirect) {
+        if (
+          redirect &&
+          redirect.startsWith('/') &&
+          !redirect.startsWith('//') &&
+          !redirect.startsWith('/login')
+        ) {
           void this.router.navigateByUrl(redirect);
           return;
         }
@@ -115,6 +120,12 @@ export class LoginComponent {
       error: (err: unknown) => {
         this.submitting.set(false);
         if (err instanceof HttpErrorResponse) {
+          if (err.status === 0) {
+            this.errorMessage.set(
+              'Unable to reach the API server (check that dev:api is running and CORS_ALLOWED_ORIGINS includes this origin).',
+            );
+            return;
+          }
           const msg = err.error?.error?.message ?? 'Invalid email or password.';
           this.errorMessage.set(String(msg));
           return;

@@ -34,6 +34,7 @@
     "db:migrate:status": "prisma migrate status",
     "db:provision-app-user": "node infrastructure/scripts/provision-app-user.mjs",
     "db:seed": "prisma db seed",
+    "db:seed:dev-auth": "tsx prisma/dev-auth-seed.ts",
     "lint": "eslint \"apps/{api,worker}/src/**/*.ts\" \"packages/*/src/**/*.ts\" \"apps/web/src/**/*.ts\"",
     "format": "prettier --write \"**/*.{ts,js,mjs,json,css,html,md,yml,yaml}\" --ignore-path .gitignore",
     "format:check": "prettier --check \"**/*.{ts,js,mjs,json,css,html,md,yml,yaml}\" --ignore-path .gitignore",

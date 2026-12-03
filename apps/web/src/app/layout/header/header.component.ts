@@ -1,4 +1,6 @@
-import { Component, output } from '@angular/core';
+import { Component, computed, inject, output } from '@angular/core';
+import { Router } from '@angular/router';
+import { AuthService } from '../../core/services/auth.service';
 
 @Component({
   selector: 'app-header',
@@ -20,11 +22,42 @@ import { Component, output } from '@angular/core';
         </span>
       </div>
       <div class="ms-auto d-flex align-items-center gap-3 text-muted small">
-        <span><i class="fa-solid fa-layer-group me-1"></i>Phase 1 Foundation</span>
+        @if (activeTenantName()) {
+          <span class="badge bg-light text-dark border">
+            <i class="fa-solid fa-building me-1"></i>{{ activeTenantName() }}
+          </span>
+        }
+        @if (user(); as currentUser) {
+          <span class="d-none d-sm-inline">
+            <i class="fa-solid fa-user-check text-success me-1"></i>{{ currentUser.email }}
+          </span>
+          <button type="button" class="btn btn-outline-secondary btn-sm" (click)="signOut()">
+            <i class="fa-solid fa-right-from-bracket me-1"></i>Sign Out
+          </button>
+        }
       </div>
     </header>
   `,
 })
 export class HeaderComponent {
+  private readonly authService = inject(AuthService);
+  private readonly router = inject(Router);
+
   readonly toggleSidebar = output<void>();
+  readonly user = this.authService.user;
+  readonly activeTenantName = computed(() => {
+    const current = this.user();
+    if (!current?.activeTenantId || !current.memberships?.length) {
+      return null;
+    }
+    return (
+      current.memberships.find((m) => m.tenantId === current.activeTenantId)?.tenantName ?? null
+    );
+  });
+
+  signOut(): void {
+    this.authService.logout().subscribe(() => {
+      void this.router.navigate(['/login']);
+    });
+  }
 }
