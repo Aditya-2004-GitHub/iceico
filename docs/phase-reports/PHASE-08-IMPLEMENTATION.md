@@ -90,7 +90,9 @@ Migration `20261203100000_phase8_core_messaging_engine`:
 
 ## 11. Git Status
 
-- Phase 8 is **not committed or pushed** (working tree contains 21 modified tracked files and 9 untracked Phase 8 paths).
+- **Commit**: `c340d01` (`c340d01856bb2732048b4097cf21c77371c94b36`) — `feat(messaging): complete core WhatsApp messaging engine` (38 files changed, 4749 insertions, 54 deletions)
+- **Remote Push**: Pushed to `origin/main` (`2c5a199..c340d01`, local `HEAD` synchronized with `origin/main`)
+- **Working Tree**: Clean
 
 ## 12. Phase Status
 
@@ -98,7 +100,7 @@ Migration `20261203100000_phase8_core_messaging_engine`:
 - **Environment verification**: Complete
 - **Automated tests**: Passed
 - **Security and reliability audit**: Passed (see Section 14)
-- **Commit and push**: Not authorized
+- **Commit and push**: Complete (`c340d01` on `origin/main`)
 - **Phase 9**: Not started
 
 ## 13. Dated Progress & History
@@ -108,6 +110,7 @@ Migration `20261203100000_phase8_core_messaging_engine`:
 - **2026-12-03 (Independent Security & Reliability Audit)**: Completed 7-category audit; fixed post-dispatch `AMBIGUOUS_NETWORK` classification, atomic Lua Redis rate-limiter + `DelayedError` deferral, numeric webhook timestamp `provider_event_id` handling, and stale retry recovery; added regression tests; all suites and quality checks passed.
 - **2026-12-03 (Final Audit Corrections & Verification)**: Distinguished ambiguous delivery outcomes (`AMBIGUOUS_TIMEOUT`, `AMBIGUOUS_NETWORK`, and stale `PROCESSING` crash recovery without `wamid` -> `WORKER_CRASH_AMBIGUOUS`) from confirmed Meta rejections (`FAILED`) by persisting ambiguous outcomes as `MessageStatus.UNKNOWN` (`failedAt: null`, `failureCode` preserved, automatic retries disabled, no blind manual resend). Normalized `rawStatus.toLowerCase()` in webhook `providerEventId`, added numeric/string timestamp deduplication regression test (`phase8-worker.test.ts`), added `UNKNOWN (Ambiguous)` filter/badge in Angular UI, and verified all suites (`test:db` 14/14, `test:api` 34/34 with 1 live Meta test skipped, `test:worker` 5/5, `test:web` 19/19) and quality checks (`format:check`, `lint`, `typecheck`, `build`, `git diff --check`).
 - **2026-12-03 (Final Narrowly Scoped Verification)**: Verified `MessageStatus.UNKNOWN` exists in `prisma/schema.prisma`, `20261128124009_init_core_schema`, `whatsapp_saas_dev` PostgreSQL `pg_enum`, and a fresh temporary database deployed cleanly across all 12 migrations (`whatsapp_saas_phase8_enum_verify`). Hardened `outbound-message.queue.ts` (`acceptedResponse !== null` -> `UNKNOWN` / `META_ACCEPT_PERSIST_FAILED` + `UnrecoverableError`) so a DB persistence failure after Meta acceptance cannot reset to `QUEUED` or retry. Added dedicated worker regression test (`marks message UNKNOWN and never re-queues or resends if worker fails after Meta acceptance before persisting wamid` in `phase8-worker.test.ts`), verified no retry/resend endpoint or UI action exists for `UNKNOWN` messages, and re-verified `test:worker` (`6/6`) and `test:api` (`34/34`, 1 skipped).
+- **2026-12-03 (Commit & Push)**: Committed all 38 reviewed Phase 8 files as `c340d01` (`feat(messaging): complete core WhatsApp messaging engine`) and pushed `main` to `origin/main` (`2c5a199..c340d01`).
 
 ## 14. Phase 8 Security and Reliability Audit
 
