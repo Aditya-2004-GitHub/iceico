@@ -87,11 +87,13 @@ enum MessageType {
 
 enum MessageStatus {
   QUEUED
+  PROCESSING
   ACCEPTED
   SENT
   DELIVERED
   READ
   FAILED
+  CANCELLED
   UNKNOWN
 }
 
@@ -336,6 +338,7 @@ model WhatsappBusinessAccount {
   tenant       Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   phoneNumbers PhoneNumber[]
   templates    MessageTemplate[]
+  messages     Message[]
 
   @@unique([tenantId, id])
   @@index([tenantId])
@@ -356,6 +359,7 @@ model PhoneNumber {
   tenant        Tenant                  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   waba          WhatsappBusinessAccount @relation(fields: [tenantId, wabaId], references: [tenantId, id], onDelete: Cascade)
   conversations Conversation[]
+  messages      Message[]
 
   @@unique([tenantId, id])
   @@index([tenantId])
@@ -381,6 +385,7 @@ model MessageTemplate {
   tenant    Tenant                  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   waba      WhatsappBusinessAccount @relation(fields: [tenantId, wabaId], references: [tenantId, id], onDelete: Cascade)
   campaigns Campaign[]
+  messages  Message[]
 
   @@unique([tenantId, id])
   @@unique([wabaId, name, language])
@@ -412,6 +417,7 @@ model Contact {
   groupMemberships   ContactGroupMember[]
   consentRecords     ConsentRecord[]
   conversations      Conversation[]
+  messages           Message[]
   campaignRecipients CampaignRecipient[]
 
   @@unique([tenantId, id])
@@ -502,41 +508,72 @@ model Conversation {
 }
 
 model Message {
-  id             String           @id @default(uuid()) @db.Uuid
-  tenantId       String           @map("tenant_id") @db.Uuid
-  conversationId String           @map("conversation_id") @db.Uuid
-  direction      MessageDirection
-  type           MessageType
-  status         MessageStatus    @default(QUEUED)
-  metaMessageId  String?          @unique @map("meta_message_id") @db.VarChar(128)
-  payloadJson    Json             @default("{}") @map("payload_json") @db.JsonB
-  sentAt         DateTime?        @map("sent_at") @db.Timestamptz(6)
-  createdAt      DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt      DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id                  String           @id @default(uuid()) @db.Uuid
+  tenantId            String           @map("tenant_id") @db.Uuid
+  conversationId      String           @map("conversation_id") @db.Uuid
+  wabaId              String?          @map("waba_id") @db.Uuid
+  phoneNumberId       String?          @map("phone_number_id") @db.Uuid
+  contactId           String?          @map("contact_id") @db.Uuid
+  direction           MessageDirection
+  type                MessageType
+  status              MessageStatus    @default(QUEUED)
+  purpose             String           @default("whatsapp_transactional") @db.VarChar(80)
+  templateId          String?          @map("template_id") @db.Uuid
+  templateName        String?          @map("template_name") @db.VarChar(160)
+  templateLanguage    String?          @map("template_language") @db.VarChar(32)
+  metaMessageId       String?          @unique @map("meta_message_id") @db.VarChar(128)
+  idempotencyKey      String?          @map("idempotency_key") @db.VarChar(190)
+  failureCode         String?          @map("failure_code") @db.VarChar(64)
+  failureMessage      String?          @map("failure_message") @db.VarChar(500)
+  attemptCount        Int              @default(0) @map("attempt_count")
+  payloadJson         Json             @default("{}") @map("payload_json") @db.JsonB
+  processingStartedAt DateTime?        @map("processing_started_at") @db.Timestamptz(6)
+  dispatchedAt        DateTime?        @map("dispatched_at") @db.Timestamptz(6)
+  sentAt              DateTime?        @map("sent_at") @db.Timestamptz(6)
+  deliveredAt         DateTime?        @map("delivered_at") @db.Timestamptz(6)
+  readAt              DateTime?        @map("read_at") @db.Timestamptz(6)
+  failedAt            DateTime?        @map("failed_at") @db.Timestamptz(6)
+  cancelledAt         DateTime?        @map("cancelled_at") @db.Timestamptz(6)
+  createdAt           DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  tenant             Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  conversation       Conversation        @relation(fields: [tenantId, conversationId], references: [tenantId, id], onDelete: Cascade)
+  tenant             Tenant                   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  conversation       Conversation             @relation(fields: [tenantId, conversationId], references: [tenantId, id], onDelete: Cascade)
+  waba               WhatsappBusinessAccount? @relation(fields: [tenantId, wabaId], references: [tenantId, id], onDelete: Restrict)
+  phoneNumber        PhoneNumber?             @relation(fields: [tenantId, phoneNumberId], references: [tenantId, id], onDelete: Restrict)
+  contact            Contact?                 @relation(fields: [tenantId, contactId], references: [tenantId, id], onDelete: Restrict)
+  template           MessageTemplate?         @relation(fields: [tenantId, templateId], references: [tenantId, id], onDelete: Restrict)
   events             MessageEvent[]
   campaignRecipients CampaignRecipient[]
 
   @@unique([tenantId, id])
+  @@unique([tenantId, idempotencyKey])
   @@index([tenantId, createdAt(sort: Desc)])
+  @@index([tenantId, contactId, createdAt(sort: Desc)])
+  @@index([tenantId, status, createdAt(sort: Desc)])
+  @@index([status, processingStartedAt])
+  @@index([status, dispatchedAt, createdAt])
   @@index([conversationId, createdAt(sort: Asc)])
   @@map("messages")
 }
 
 model MessageEvent {
-  id              String        @id @default(uuid()) @db.Uuid
-  tenantId        String        @map("tenant_id") @db.Uuid
-  messageId       String        @map("message_id") @db.Uuid
-  eventType       MessageStatus @map("event_type")
-  providerEventId String?       @map("provider_event_id") @db.VarChar(128)
-  payloadJson     Json          @default("{}") @map("payload_json") @db.JsonB
-  occurredAt      DateTime      @default(now()) @map("occurred_at") @db.Timestamptz(6)
+  id                String         @id @default(uuid()) @db.Uuid
+  tenantId          String         @map("tenant_id") @db.Uuid
+  messageId         String         @map("message_id") @db.Uuid
+  previousStatus    MessageStatus? @map("previous_status")
+  eventType         MessageStatus  @map("event_type")
+  source            String         @default("system") @db.VarChar(64)
+  providerEventId   String?        @map("provider_event_id") @db.VarChar(128)
+  providerTimestamp DateTime?      @map("provider_timestamp") @db.Timestamptz(6)
+  payloadJson       Json           @default("{}") @map("payload_json") @db.JsonB
+  occurredAt        DateTime       @default(now()) @map("occurred_at") @db.Timestamptz(6)
+  createdAt         DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
 
   tenant  Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   message Message @relation(fields: [tenantId, messageId], references: [tenantId, id], onDelete: Cascade)
 
+  @@unique([tenantId, providerEventId])
   @@index([tenantId, messageId, occurredAt(sort: Asc)])
   @@map("message_events")
 }

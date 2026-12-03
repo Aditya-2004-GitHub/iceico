@@ -85,3 +85,11 @@ Standard error codes include `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `VALIDATI
 - `GET/POST /api/v1/groups`, `GET/PATCH /api/v1/groups/:groupId`, `POST /api/v1/groups/:groupId/archive|restore`, `GET/POST /api/v1/groups/:groupId/members`, `DELETE /api/v1/groups/:groupId/members/:contactId` — Tenant-scoped contact groups and membership management.
 - `GET /api/v1/templates` (`templates:read`) — List synced Meta templates filtered by `wabaId`, `language`, `category`, `status`, and `search`.
 - `POST /api/v1/templates/sync` (`tenants:manage`, CSRF, rate-limited) — Synchronize templates from the tenant's connected Meta WABA with cursor pagination.
+
+## Phase 8 Endpoints: Core WhatsApp Messaging
+
+- `POST /api/v1/messages/text` (`messages:send`, CSRF, per-tenant rate-limited) — Queue an outbound text message with purpose-specific consent & idempotency.
+- `POST /api/v1/messages/template` (`messages:send`, CSRF, per-tenant rate-limited) — Queue an outbound approved template message.
+- `GET /api/v1/messages` (`contacts:read`) — Cursor-paginated tenant message history with direction, status, type, contactId, and date range filters.
+- `GET /api/v1/messages/:messageId` (`contacts:read`) — Message details and append-only `MessageEvent` timeline.
+- `GET /api/v1/contacts/:contactId/messages` (`contacts:read`) — Cursor-paginated message history for a specific contact.

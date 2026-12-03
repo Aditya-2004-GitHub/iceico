@@ -46,6 +46,32 @@ export interface SendTemplateMessageInput {
   to: string;
   templateName: string;
   languageCode: string;
+  components?: unknown[];
+}
+
+export interface SendTextMessageInput {
+  phoneNumberId: string;
+  accessToken: string;
+  to: string;
+  body: string;
+  previewUrl?: boolean;
+}
+
+export type MetaSendErrorCategory =
+  'PERMANENT' | 'TRANSIENT' | 'RATE_LIMITED' | 'AMBIGUOUS_TIMEOUT';
+
+export class MetaSendError extends AppError {
+  constructor(
+    statusCode: number,
+    code: string,
+    message: string,
+    public readonly category: MetaSendErrorCategory,
+    public readonly providerCode?: string,
+    public readonly retryAfterSeconds?: number,
+  ) {
+    super(statusCode, code, message);
+    this.name = 'MetaSendError';
+  }
 }
 
 export interface SendTemplateMessageResult {
@@ -319,61 +345,200 @@ export class MetaGraphClient {
   }
 
   /**
+   * Sends a single WhatsApp text message via Meta Cloud API.
+   * Performs exactly one POST request with strict timeout and zero automatic retries.
+   */
+  async sendTextMessage(input: SendTextMessageInput): Promise<SendTemplateMessageResult> {
+    if (!/^\d{6,32}$/.test(input.phoneNumberId)) {
+      throw new MetaSendError(
+        400,
+        'META_CONFIG_INVALID',
+        'Invalid Meta sender phoneNumberId',
+        'PERMANENT',
+      );
+    }
+    if (!/^\d{8,15}$/.test(input.to)) {
+      throw new MetaSendError(
+        400,
+        'META_RECIPIENT_INVALID',
+        'Recipient phone must be 8-15 digits without + or formatting',
+        'PERMANENT',
+      );
+    }
+    if (!input.accessToken.trim()) {
+      throw new MetaSendError(
+        400,
+        'META_CONFIG_INVALID',
+        'Meta accessToken is required',
+        'PERMANENT',
+      );
+    }
+    if (!input.body.trim() || input.body.length > 4096) {
+      throw new MetaSendError(
+        400,
+        'META_MESSAGE_INVALID',
+        'Text message body must be between 1 and 4096 characters',
+        'PERMANENT',
+      );
+    }
+
+    return this.executeSendPost(input.phoneNumberId, input.accessToken, {
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      to: input.to,
+      type: 'text',
+      text: {
+        preview_url: Boolean(input.previewUrl),
+        body: input.body,
+      },
+    });
+  }
+
+  /**
    * Sends a single WhatsApp template message via Meta Cloud API.
    * Performs exactly one POST request with strict timeout and zero automatic retries.
    */
   async sendTemplateMessage(input: SendTemplateMessageInput): Promise<SendTemplateMessageResult> {
     if (!/^\d{6,32}$/.test(input.phoneNumberId)) {
-      throw new AppError(400, 'META_CONFIG_INVALID', 'Invalid Meta sender phoneNumberId');
+      throw new MetaSendError(
+        400,
+        'META_CONFIG_INVALID',
+        'Invalid Meta sender phoneNumberId',
+        'PERMANENT',
+      );
     }
     if (!/^\d{8,15}$/.test(input.to)) {
-      throw new AppError(
+      throw new MetaSendError(
         400,
         'META_RECIPIENT_INVALID',
         'Recipient phone must be 8-15 digits without + or formatting',
+        'PERMANENT',
       );
     }
     if (!input.accessToken.trim()) {
-      throw new AppError(400, 'META_CONFIG_INVALID', 'Meta accessToken is required');
+      throw new MetaSendError(
+        400,
+        'META_CONFIG_INVALID',
+        'Meta accessToken is required',
+        'PERMANENT',
+      );
     }
     if (!input.templateName.trim() || !input.languageCode.trim()) {
-      throw new AppError(
+      throw new MetaSendError(
         400,
         'META_TEMPLATE_INVALID',
         'Both templateName and languageCode are required',
+        'PERMANENT',
       );
     }
 
-    const raw = await this.requestJson<{
-      messages?: Array<{
-        id?: string;
-        message_status?: string;
-      }>;
-    }>(`${this.baseUrl}/${encodeURIComponent(input.phoneNumberId)}/messages`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${input.accessToken}`,
-        'Content-Type': 'application/json',
+    const templatePayload: Record<string, unknown> = {
+      name: input.templateName.trim(),
+      language: {
+        code: input.languageCode.trim(),
       },
-      body: JSON.stringify({
-        messaging_product: 'whatsapp',
-        to: input.to,
-        type: 'template',
-        template: {
-          name: input.templateName.trim(),
-          language: {
-            code: input.languageCode.trim(),
-          },
-        },
-      }),
-    });
+    };
+    if (input.components && input.components.length > 0) {
+      templatePayload['components'] = input.components;
+    }
 
+    return this.executeSendPost(input.phoneNumberId, input.accessToken, {
+      messaging_product: 'whatsapp',
+      to: input.to,
+      type: 'template',
+      template: templatePayload,
+    });
+  }
+
+  private async executeSendPost(
+    phoneNumberId: string,
+    accessToken: string,
+    payload: Record<string, unknown>,
+  ): Promise<SendTemplateMessageResult> {
+    let response: Response;
+    try {
+      response = await this.fetchFn(
+        `${this.baseUrl}/${encodeURIComponent(phoneNumberId)}/messages`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(this.timeoutMs),
+        },
+      );
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        (error.name === 'TimeoutError' || error.name === 'AbortError')
+      ) {
+        throw new MetaSendError(
+          504,
+          'META_API_AMBIGUOUS_TIMEOUT',
+          'Meta Graph API request timed out after dispatch; delivery state is ambiguous',
+          'AMBIGUOUS_TIMEOUT',
+        );
+      }
+      throw new MetaSendError(
+        502,
+        'META_API_NETWORK_ERROR',
+        'Unable to reach Meta Graph API',
+        'TRANSIENT',
+      );
+    }
+
+    let body: unknown;
+    try {
+      body = await response.json();
+    } catch {
+      throw new MetaSendError(
+        502,
+        'META_API_INVALID_RESPONSE',
+        'Meta Graph API returned non-JSON body',
+        response.status >= 500 ? 'TRANSIENT' : 'PERMANENT',
+      );
+    }
+
+    if (!response.ok) {
+      const metaErr = (body as MetaErrorEnvelope)?.error;
+      const providerCode =
+        metaErr?.code !== undefined ? String(metaErr.code) : String(response.status);
+      const safeMessage = metaErr?.message ?? `Meta Graph API returned HTTP ${response.status}`;
+      const rateLimitCodes = new Set([4, 17, 32, 613, 80007, 130429, 131056]);
+      const retryAfterHeader = response.headers.get('retry-after');
+      const retryAfterSec = retryAfterHeader !== null ? Number(retryAfterHeader) : undefined;
+
+      if (
+        response.status === 429 ||
+        (metaErr?.code !== undefined && rateLimitCodes.has(metaErr.code))
+      ) {
+        throw new MetaSendError(
+          429,
+          'META_RATE_LIMITED',
+          safeMessage,
+          'RATE_LIMITED',
+          providerCode,
+          Number.isFinite(retryAfterSec) ? retryAfterSec : undefined,
+        );
+      }
+
+      if (response.status >= 500) {
+        throw new MetaSendError(502, 'META_API_TRANSIENT', safeMessage, 'TRANSIENT', providerCode);
+      }
+
+      throw new MetaSendError(422, 'META_API_PERMANENT', safeMessage, 'PERMANENT', providerCode);
+    }
+
+    const raw = body as { messages?: Array<{ id?: string; message_status?: string }> };
     const messageId = raw.messages?.[0]?.id;
     if (!messageId) {
-      throw new AppError(
+      throw new MetaSendError(
         502,
         'META_API_INVALID_RESPONSE',
         'Meta messages API response missing messages[0].id',
+        'PERMANENT',
       );
     }
 

@@ -8,6 +8,7 @@ export const apiEnvSchema = z.object({
   CORS_ALLOWED_ORIGINS: z.string().default('http://localhost:4200'),
   RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
   RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().positive().default(100),
+  MESSAGE_RATE_LIMIT_MAX_PER_MIN: z.coerce.number().int().min(1).max(10_000).default(60),
   BODY_LIMIT: z.string().default('1mb'),
   APP_DATABASE_URL: z.string().min(1, 'APP_DATABASE_URL is required for API runtime'),
   AUTH_DATABASE_URL: z.string().min(1, 'AUTH_DATABASE_URL is required for global auth audits'),

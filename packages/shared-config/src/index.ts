@@ -9,4 +9,5 @@ export const APP_CONSTANTS = {
 export const QUEUE_NAMES = {
   BOOTSTRAP_HEALTH: 'bootstrap-health',
   META_WEBHOOK_EVENTS: 'meta-webhook-events',
+  OUTBOUND_MESSAGES: 'outbound-messages',
 } as const;

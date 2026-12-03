@@ -181,3 +181,73 @@ export interface PaginatedResultDto<T> {
   total: number;
   totalPages: number;
 }
+
+export interface OutboundMessageJobPayload {
+  messageId: string;
+  tenantId: string;
+  purpose: string;
+}
+
+export type MessageDirectionType = 'INBOUND' | 'OUTBOUND';
+
+export type MessageTypeValue =
+  'TEXT' | 'TEMPLATE' | 'IMAGE' | 'VIDEO' | 'DOCUMENT' | 'AUDIO' | 'INTERACTIVE' | 'UNKNOWN';
+
+export type MessageStatusType =
+  | 'QUEUED'
+  | 'PROCESSING'
+  | 'ACCEPTED'
+  | 'SENT'
+  | 'DELIVERED'
+  | 'READ'
+  | 'FAILED'
+  | 'CANCELLED'
+  | 'UNKNOWN';
+
+export interface MessageDto {
+  id: string;
+  conversationId: string;
+  wabaId: string | null;
+  phoneNumberId: string | null;
+  contactId: string | null;
+  contactName: string | null;
+  contactPhoneE164: string | null;
+  direction: MessageDirectionType;
+  type: MessageTypeValue;
+  status: MessageStatusType;
+  purpose: string;
+  templateId: string | null;
+  templateName: string | null;
+  templateLanguage: string | null;
+  metaMessageId: string | null;
+  idempotencyKey: string | null;
+  failureCode: string | null;
+  failureMessage: string | null;
+  attemptCount: number;
+  payload: Record<string, unknown>;
+  sentAt: string | null;
+  deliveredAt: string | null;
+  readAt: string | null;
+  failedAt: string | null;
+  cancelledAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MessageEventDto {
+  id: string;
+  messageId: string;
+  previousStatus: MessageStatusType | null;
+  eventType: MessageStatusType;
+  source: string;
+  providerEventId: string | null;
+  providerTimestamp: string | null;
+  occurredAt: string;
+  createdAt: string;
+}
+
+export interface CursorPaginatedResultDto<T> {
+  items: T[];
+  nextCursor: string | null;
+  hasMore: boolean;
+}

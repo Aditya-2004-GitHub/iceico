@@ -1,0 +1,472 @@
+import { DelayedError, UnrecoverableError, Worker, type ConnectionOptions } from 'bullmq';
+import {
+  ConsentStatus,
+  type DatabaseService,
+  MessageStatus,
+  MessageType,
+} from '@whatsapp-saas/database';
+import { QUEUE_NAMES } from '@whatsapp-saas/shared-config';
+import type { OutboundMessageJobPayload } from '@whatsapp-saas/shared-types';
+import type { WorkerLogger } from '../logger.js';
+import { runWithWorkerTenantContext } from './bootstrap.queue.js';
+import {
+  decryptWorkerMetaCredential,
+  WorkerMetaSendError,
+  type WorkerMetaSender,
+} from '../meta/meta-sender.js';
+
+export type OutboundProcessOutcome = 'sent' | 'cancelled_consent' | 'skipped_idempotent';
+
+export class RateLimitDeferredError extends Error {
+  constructor(public readonly delayMs = 5_000) {
+    super('Tenant outbound rate limit exceeded; deferred');
+    this.name = 'RateLimitDeferredError';
+  }
+}
+
+export interface TenantRateLimiter {
+  consume: (tenantId: string) => Promise<{ allowed: boolean; retryAfterMs?: number }>;
+}
+
+export interface OutboundWorkerConfig {
+  nodeEnv: string;
+  encryptionSecret: string;
+  previousEncryptionSecret?: string;
+  testAccessToken?: string;
+  testWabaId?: string;
+  maxAttempts?: number;
+}
+
+function sanitizeFailureMessage(raw: string): string {
+  return raw.replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]').slice(0, 480);
+}
+
+function isConsentAllowed(
+  purpose: string,
+  contactConsentStatus: ConsentStatus,
+  records: Array<{ purpose: string; status: ConsentStatus }>,
+): boolean {
+  if (purpose === 'whatsapp_marketing') {
+    const latestMarketing = records.find(
+      (r) => r.purpose === 'whatsapp_marketing' || r.purpose === 'all',
+    );
+    const effective = latestMarketing?.status ?? contactConsentStatus;
+    return effective === ConsentStatus.OPTED_IN;
+  }
+
+  const latestTxn = records.find(
+    (r) =>
+      r.purpose === 'whatsapp_transactional' ||
+      r.purpose === 'whatsapp_utility' ||
+      r.purpose === 'all',
+  );
+  return latestTxn?.status !== ConsentStatus.OPTED_OUT;
+}
+
+export async function processOutboundMessageJob(
+  db: DatabaseService,
+  jobData: OutboundMessageJobPayload,
+  sender: WorkerMetaSender,
+  config: OutboundWorkerConfig,
+  logger: WorkerLogger,
+  rateLimiter?: TenantRateLimiter,
+): Promise<{ outcome: OutboundProcessOutcome }> {
+  const maxAttempts = config.maxAttempts ?? 5;
+
+  const claimed = await runWithWorkerTenantContext(db, jobData.tenantId, async (tx) => {
+    const updated = await tx.message.updateMany({
+      where: {
+        id: jobData.messageId,
+        tenantId: jobData.tenantId,
+        status: MessageStatus.QUEUED,
+        metaMessageId: null,
+      },
+      data: {
+        status: MessageStatus.PROCESSING,
+        attemptCount: { increment: 1 },
+        processingStartedAt: new Date(),
+      },
+    });
+
+    if (updated.count !== 1) {
+      return null;
+    }
+
+    return tx.message.findUniqueOrThrow({
+      where: { id: jobData.messageId },
+      include: {
+        contact: {
+          include: {
+            consentRecords: {
+              orderBy: [{ capturedAt: 'desc' }, { createdAt: 'desc' }],
+              take: 50,
+              select: { purpose: true, status: true },
+            },
+          },
+        },
+        phoneNumber: { select: { id: true, metaPhoneNumberId: true, status: true } },
+        waba: { select: { id: true, metaWabaId: true, credentialRef: true, status: true } },
+      },
+    });
+  });
+
+  if (!claimed) {
+    logger.info(
+      { messageId: jobData.messageId, tenantId: jobData.tenantId },
+      'Skipping duplicate or already-handled outbound message job',
+    );
+    return { outcome: 'skipped_idempotent' };
+  }
+
+  // 1. Re-check consent immediately before dispatch
+  if (
+    !claimed.contact ||
+    claimed.contact.deletedAt !== null ||
+    !isConsentAllowed(
+      claimed.purpose,
+      claimed.contact.consentStatus,
+      claimed.contact.consentRecords,
+    )
+  ) {
+    await runWithWorkerTenantContext(db, jobData.tenantId, async (tx) => {
+      await tx.message.update({
+        where: { id: claimed.id },
+        data: {
+          status: MessageStatus.CANCELLED,
+          cancelledAt: new Date(),
+          processingStartedAt: null,
+          failureCode: 'CONSENT_REVOKED',
+          failureMessage: 'Recipient consent no longer permits sending this message',
+        },
+      });
+      await tx.messageEvent.create({
+        data: {
+          tenantId: jobData.tenantId,
+          messageId: claimed.id,
+          previousStatus: MessageStatus.PROCESSING,
+          eventType: MessageStatus.CANCELLED,
+          source: 'worker_consent_recheck',
+        },
+      });
+    });
+
+    logger.info(
+      { messageId: claimed.id, tenantId: jobData.tenantId, purpose: claimed.purpose },
+      'Cancelled outbound message due to consent recheck',
+    );
+    return { outcome: 'cancelled_consent' };
+  }
+
+  // 2. Per-tenant rate control (retries do not bypass rate limits; Redis failures fail safely)
+  if (rateLimiter) {
+    let rateAllowed: boolean;
+    let delayMs = 5_000;
+    try {
+      const rateCheck = await rateLimiter.consume(jobData.tenantId);
+      rateAllowed = rateCheck.allowed;
+      if (rateCheck.retryAfterMs && rateCheck.retryAfterMs > 0) {
+        delayMs = rateCheck.retryAfterMs;
+      }
+    } catch {
+      rateAllowed = false;
+    }
+
+    if (!rateAllowed) {
+      await runWithWorkerTenantContext(db, jobData.tenantId, async (tx) => {
+        await tx.message.update({
+          where: { id: claimed.id },
+          data: {
+            status: MessageStatus.QUEUED,
+            processingStartedAt: null,
+            attemptCount: { decrement: 1 },
+          },
+        });
+      });
+      throw new RateLimitDeferredError(delayMs);
+    }
+  }
+
+  // 3. Resolve Meta credentials securely
+  if (!claimed.phoneNumber || !claimed.waba) {
+    await markPermanentFailure(
+      db,
+      jobData.tenantId,
+      claimed.id,
+      'MISSING_SENDER_ASSET',
+      'Missing connected phone number or WABA',
+    );
+    throw new UnrecoverableError('Missing connected phone number or WABA');
+  }
+
+  let accessToken = decryptWorkerMetaCredential(
+    claimed.waba.credentialRef,
+    config.encryptionSecret,
+    config.previousEncryptionSecret,
+  );
+  if (
+    !accessToken &&
+    (config.nodeEnv === 'development' || config.nodeEnv === 'test') &&
+    config.testAccessToken &&
+    config.testWabaId === claimed.waba.metaWabaId
+  ) {
+    accessToken = config.testAccessToken;
+  }
+
+  if (!accessToken) {
+    await markPermanentFailure(
+      db,
+      jobData.tenantId,
+      claimed.id,
+      'META_CREDENTIAL_UNAVAILABLE',
+      'WABA credential is missing or invalid',
+    );
+    throw new UnrecoverableError('WABA credential unavailable');
+  }
+
+  const recipientDigits = claimed.contact.phoneE164.replace(/^\+/, '');
+  const payload =
+    typeof claimed.payloadJson === 'object' &&
+    claimed.payloadJson !== null &&
+    !Array.isArray(claimed.payloadJson)
+      ? (claimed.payloadJson as Record<string, unknown>)
+      : {};
+
+  let acceptedResponse: { messageId: string } | null = null;
+  try {
+    acceptedResponse =
+      claimed.type === MessageType.TEMPLATE
+        ? await sender.sendTemplateMessage({
+            phoneNumberId: claimed.phoneNumber.metaPhoneNumberId,
+            accessToken,
+            to: recipientDigits,
+            templateName: claimed.templateName ?? String(payload['templateName'] ?? ''),
+            languageCode: claimed.templateLanguage ?? String(payload['languageCode'] ?? ''),
+            components: Array.isArray(payload['components']) ? payload['components'] : undefined,
+          })
+        : await sender.sendTextMessage({
+            phoneNumberId: claimed.phoneNumber.metaPhoneNumberId,
+            accessToken,
+            to: recipientDigits,
+            body: String(payload['body'] ?? ''),
+            previewUrl: Boolean(payload['previewUrl']),
+          });
+
+    const response = acceptedResponse;
+    await runWithWorkerTenantContext(db, jobData.tenantId, async (tx) => {
+      await tx.message.update({
+        where: { id: claimed.id },
+        data: {
+          status: MessageStatus.SENT,
+          metaMessageId: response.messageId,
+          sentAt: new Date(),
+          processingStartedAt: null,
+          failureCode: null,
+          failureMessage: null,
+        },
+      });
+      await tx.messageEvent.create({
+        data: {
+          tenantId: jobData.tenantId,
+          messageId: claimed.id,
+          previousStatus: MessageStatus.PROCESSING,
+          eventType: MessageStatus.SENT,
+          source: 'meta_api',
+          providerEventId: `${response.messageId}:accepted`,
+        },
+      });
+    });
+
+    logger.info(
+      {
+        messageId: claimed.id,
+        tenantId: jobData.tenantId,
+        type: claimed.type,
+        attemptCount: claimed.attemptCount,
+      },
+      'Dispatched outbound WhatsApp message to Meta Cloud API',
+    );
+
+    return { outcome: 'sent' };
+  } catch (err) {
+    if (acceptedResponse !== null) {
+      await markAmbiguousOutcome(
+        db,
+        jobData.tenantId,
+        claimed.id,
+        'META_ACCEPT_PERSIST_FAILED',
+        'Meta accepted the message, but persisting the provider message ID failed; delivery state is unknown',
+      );
+      throw new UnrecoverableError(
+        'Meta accepted the message, but persisting the provider message ID failed',
+      );
+    }
+
+    const sendErr = err instanceof WorkerMetaSendError ? err : null;
+
+    // Ambiguous timeout or post-dispatch network reset: mark UNKNOWN and DO NOT resend
+    if (sendErr?.category === 'AMBIGUOUS_TIMEOUT' || sendErr?.category === 'AMBIGUOUS_NETWORK') {
+      await markAmbiguousOutcome(db, jobData.tenantId, claimed.id, sendErr.code, sendErr.message);
+      throw new UnrecoverableError(sendErr.message);
+    }
+
+    if (sendErr?.category === 'PERMANENT' || claimed.attemptCount >= maxAttempts) {
+      await markPermanentFailure(
+        db,
+        jobData.tenantId,
+        claimed.id,
+        sendErr?.providerCode ?? sendErr?.code ?? 'META_SEND_FAILED',
+        sanitizeFailureMessage(sendErr?.message ?? 'Permanent outbound send failure'),
+      );
+      throw new UnrecoverableError(sendErr?.message ?? 'Permanent outbound send failure');
+    }
+
+    // Transient / rate-limited failure -> reset to QUEUED for bounded BullMQ retry
+    const failureCode = sendErr?.providerCode ?? sendErr?.code ?? 'TRANSIENT_SEND_ERROR';
+    const failureMessage = sanitizeFailureMessage(
+      err instanceof Error ? err.message : 'Transient send error',
+    );
+
+    await runWithWorkerTenantContext(db, jobData.tenantId, async (tx) => {
+      await tx.message.update({
+        where: { id: claimed.id },
+        data: {
+          status: MessageStatus.QUEUED,
+          processingStartedAt: null,
+          failureCode,
+          failureMessage,
+        },
+      });
+      await tx.messageEvent.create({
+        data: {
+          tenantId: jobData.tenantId,
+          messageId: claimed.id,
+          previousStatus: MessageStatus.PROCESSING,
+          eventType: MessageStatus.QUEUED,
+          source: 'worker_retry',
+        },
+      });
+    });
+
+    logger.warn(
+      {
+        messageId: claimed.id,
+        tenantId: jobData.tenantId,
+        attemptCount: claimed.attemptCount,
+        failureCode,
+      },
+      'Transient outbound send failure; scheduled for retry',
+    );
+
+    throw err;
+  }
+}
+
+async function markAmbiguousOutcome(
+  db: DatabaseService,
+  tenantId: string,
+  messageId: string,
+  failureCode: string,
+  failureMessage: string,
+): Promise<void> {
+  await runWithWorkerTenantContext(db, tenantId, async (tx) => {
+    await tx.message.update({
+      where: { id: messageId },
+      data: {
+        status: MessageStatus.UNKNOWN,
+        failedAt: null,
+        processingStartedAt: null,
+        failureCode: failureCode.slice(0, 64),
+        failureMessage: sanitizeFailureMessage(failureMessage),
+      },
+    });
+    await tx.messageEvent.create({
+      data: {
+        tenantId,
+        messageId,
+        previousStatus: MessageStatus.PROCESSING,
+        eventType: MessageStatus.UNKNOWN,
+        source: 'worker_ambiguous',
+      },
+    });
+  });
+}
+
+async function markPermanentFailure(
+  db: DatabaseService,
+  tenantId: string,
+  messageId: string,
+  failureCode: string,
+  failureMessage: string,
+): Promise<void> {
+  await runWithWorkerTenantContext(db, tenantId, async (tx) => {
+    await tx.message.update({
+      where: { id: messageId },
+      data: {
+        status: MessageStatus.FAILED,
+        failedAt: new Date(),
+        processingStartedAt: null,
+        failureCode: failureCode.slice(0, 64),
+        failureMessage: sanitizeFailureMessage(failureMessage),
+      },
+    });
+    await tx.messageEvent.create({
+      data: {
+        tenantId,
+        messageId,
+        previousStatus: MessageStatus.PROCESSING,
+        eventType: MessageStatus.FAILED,
+        source: 'worker_failure',
+      },
+    });
+  });
+}
+
+export function registerOutboundMessageWorker(
+  connection: ConnectionOptions,
+  db: DatabaseService,
+  sender: WorkerMetaSender,
+  config: OutboundWorkerConfig,
+  concurrency: number,
+  logger: WorkerLogger,
+  rateLimiter?: TenantRateLimiter,
+): Worker<OutboundMessageJobPayload> {
+  const worker = new Worker<OutboundMessageJobPayload>(
+    QUEUE_NAMES.OUTBOUND_MESSAGES,
+    async (job, token) => {
+      const maxAttempts = typeof job.opts.attempts === 'number' ? job.opts.attempts : 5;
+      try {
+        await processOutboundMessageJob(
+          db,
+          job.data,
+          sender,
+          { ...config, maxAttempts },
+          logger,
+          rateLimiter,
+        );
+      } catch (err) {
+        if (err instanceof RateLimitDeferredError && token) {
+          await job.moveToDelayed(Date.now() + err.delayMs, token);
+          throw new DelayedError();
+        }
+        throw err;
+      }
+    },
+    {
+      connection,
+      concurrency,
+      settings: {
+        backoffStrategy: (attemptsMade: number) => {
+          const base = Math.min(2_000 * Math.pow(2, Math.max(0, attemptsMade - 1)), 60_000);
+          const jitter = Math.floor(Math.random() * 500);
+          return base + jitter;
+        },
+      },
+    },
+  );
+
+  worker.on('error', (err) => {
+    logger.error({ err, queue: QUEUE_NAMES.OUTBOUND_MESSAGES }, 'Outbound message worker error');
+  });
+
+  return worker;
+}

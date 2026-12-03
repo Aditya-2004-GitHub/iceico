@@ -40,3 +40,8 @@
 
 - **Decision**: Enforce `UNKNOWN` initial consent on contact creation and CSV import, revoke `UPDATE` on `consent_records` for `app_user` to keep consent history append-only, suppress marketing sends unless `OPTED_IN` (and suppress all proactive sends on `OPTED_OUT`), and encrypt Meta WABA tokens in `credential_ref` with AES-256-GCM (`enc:v1:...`) while keeping development-mode `META_TEST_ACCESS_TOKEN` fallback scoped strictly to `NODE_ENV !== 'production'` and `META_TEST_WABA_ID`.
 - **Status**: Accepted (Phase 7).
+
+## ADR-017: Phase 8 Outbound Ambiguous Timeout Handling & Monotonic Status Progression
+
+- **Decision**: Treat HTTP timeouts after outbound Meta `POST /{phoneNumberId}/messages` dispatch as `AMBIGUOUS_TIMEOUT` (`FAILED` + `UnrecoverableError`) rather than blindly retrying, preventing duplicate customer messages if Meta already accepted the request. Persist `message_events` as append-only (`REVOKE UPDATE, DELETE`) with monotonic status progression (`QUEUED -> PROCESSING -> SENT -> DELIVERED -> READ`).
+- **Status**: Accepted (Phase 8).

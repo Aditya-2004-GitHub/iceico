@@ -13,6 +13,7 @@ import { notFoundMiddleware } from './common/middleware/not-found.middleware.js'
 import { createErrorHandlerMiddleware } from './common/middleware/error-handler.middleware.js';
 import type { MetaGraphClient } from './modules/meta/meta.client.js';
 import type { MetaWebhookQueueDispatcher } from './modules/meta/meta.webhook-ingestor.js';
+import type { OutboundMessageDispatcher } from './modules/messages/messages.dispatcher.js';
 import { createV1Router, type ReadinessChecker } from './routes/v1.routes.js';
 
 export interface CreateAppOptions {
@@ -27,6 +28,7 @@ export interface CreateAppOptions {
   mailAdapter?: MailAdapter;
   metaClient?: MetaGraphClient;
   metaWebhookDispatcher?: MetaWebhookQueueDispatcher;
+  outboundMessageDispatcher?: OutboundMessageDispatcher;
 }
 
 export function createApp({
@@ -41,6 +43,7 @@ export function createApp({
   mailAdapter,
   metaClient,
   metaWebhookDispatcher,
+  outboundMessageDispatcher,
 }: CreateAppOptions): Express {
   const app = express();
 
@@ -104,6 +107,7 @@ export function createApp({
       metaClient,
       ingestDb,
       metaWebhookDispatcher,
+      outboundMessageDispatcher,
     ),
   );
 

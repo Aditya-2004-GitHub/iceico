@@ -111,3 +111,9 @@ Security controls (authentication, RBAC, tenant isolation, Zod validation, webho
 - **Explicit Consent & Append-Only History**: Creating or importing contacts and adding/removing group members never grants `OPTED_IN` consent. `consent_records` has `UPDATE` revoked for `app_user` to guarantee an immutable history.
 - **CSV Export Neutralization**: Non-phone text cells starting with `=`, `+`, `-`, `@`, tab, or CR are neutralized on export to prevent spreadsheet formula injection.
 - **Meta WABA Credentials**: Exchanged Embedded Signup access tokens are encrypted at rest with AES-256-GCM (`enc:v1:...`), never logged, and never returned in API responses.
+
+## Phase 8 Security Controls: Messaging Consent, Ambiguous Timeouts & Zero-PII Logs
+
+- **Two-Stage Consent Enforcement**: Purpose-specific consent (`whatsapp_marketing`, `whatsapp_transactional`, `whatsapp_utility`) is checked at API enqueue AND re-checked immediately before Meta dispatch in the worker (`CANCELLED` if revoked).
+- **Ambiguous Timeout Safety**: Network timeouts after POST dispatch throw `UnrecoverableError` (`AMBIGUOUS_TIMEOUT`) rather than blindly resending and duplicating customer messages.
+- **Zero-PII Logging**: Message bodies, recipient phone numbers, and Meta access tokens are never written to Pino logs or `audit_logs.metadata_json`.

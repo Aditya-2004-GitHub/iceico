@@ -6,6 +6,11 @@ import { parseWorkerEnv } from './config/env.js';
 import { createWorkerLogger } from './logger.js';
 import { registerBootstrapWorker } from './queues/bootstrap.queue.js';
 import { registerMetaWebhookWorker } from './queues/meta-webhook.queue.js';
+import { createWorkerMetaSender } from './meta/meta-sender.js';
+import {
+  registerOutboundMessageWorker,
+  type TenantRateLimiter,
+} from './queues/outbound-message.queue.js';
 
 async function bootstrap(): Promise<void> {
   const env = parseWorkerEnv();
@@ -39,6 +44,36 @@ async function bootstrap(): Promise<void> {
     env.WORKER_CONCURRENCY,
     logger,
   );
+  const rateLimitLua = `
+    local count = redis.call('INCR', KEYS[1])
+    if count == 1 then
+      redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+    end
+    return count
+  `;
+  const tenantRateLimiter: TenantRateLimiter = {
+    consume: async (tenantId: string) => {
+      const bucket = Math.floor(Date.now() / 60_000);
+      const key = `rl:outbound:msg:${tenantId}:${bucket}`;
+      const count = Number(await redis.eval(rateLimitLua, 1, key, '65'));
+      return { allowed: count <= env.WORKER_TENANT_RATE_MAX_PER_MIN, retryAfterMs: 5_000 };
+    },
+  };
+  const outboundMessageWorker = registerOutboundMessageWorker(
+    redis as unknown as ConnectionOptions,
+    db,
+    createWorkerMetaSender(env.META_GRAPH_API_VERSION),
+    {
+      nodeEnv: env.NODE_ENV,
+      encryptionSecret: env.META_TOKEN_ENCRYPTION_KEY ?? env.ACCESS_TOKEN_SECRET,
+      previousEncryptionSecret: env.META_TOKEN_ENCRYPTION_KEY_PREVIOUS,
+      testAccessToken: env.META_TEST_ACCESS_TOKEN,
+      testWabaId: env.META_TEST_WABA_ID,
+    },
+    env.WORKER_CONCURRENCY,
+    logger,
+    tenantRateLimiter,
+  );
 
   let shuttingDown = false;
   const shutdown = async (signal: string): Promise<void> => {
@@ -55,7 +90,11 @@ async function bootstrap(): Promise<void> {
     timer.unref();
 
     try {
-      await Promise.all([bootstrapWorker.close(), metaWebhookWorker.close()]);
+      await Promise.all([
+        bootstrapWorker.close(),
+        metaWebhookWorker.close(),
+        outboundMessageWorker.close(),
+      ]);
       await redis.quit();
       await db.disconnect();
       logger.info('Worker shut down cleanly');

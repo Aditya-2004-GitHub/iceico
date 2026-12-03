@@ -70,6 +70,27 @@ export const routes: Routes = [
           ),
       },
       {
+        path: 'messages',
+        loadComponent: () =>
+          import('./features/messages/messages-list.component').then(
+            (m) => m.MessagesListComponent,
+          ),
+      },
+      {
+        path: 'messages/compose',
+        loadComponent: () =>
+          import('./features/messages/message-compose.component').then(
+            (m) => m.MessageComposeComponent,
+          ),
+      },
+      {
+        path: 'messages/:messageId',
+        loadComponent: () =>
+          import('./features/messages/message-detail.component').then(
+            (m) => m.MessageDetailComponent,
+          ),
+      },
+      {
         path: 'meta-setup',
         loadComponent: () =>
           import('./features/meta-setup/meta-setup.component').then((m) => m.MetaSetupComponent),

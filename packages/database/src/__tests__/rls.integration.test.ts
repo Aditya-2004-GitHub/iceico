@@ -1073,4 +1073,129 @@ describe('PostgreSQL Row-Level Security (RLS), Privileged Roles & Concurrency In
     expect(tenantBVisible.groups).toHaveLength(0);
     expect(tenantBVisible.consents).toHaveLength(0);
   });
+
+  it('enforces Phase 8 messaging RLS, composite FKs, idempotency uniqueness, and append-only message_events', async () => {
+    const [tenantA, tenantB] = await Promise.all([
+      adminDb.client.tenant.create({
+        data: { name: `P8 Tenant A ${suffix}`, slug: `p8-a-${suffix}` },
+      }),
+      adminDb.client.tenant.create({
+        data: { name: `P8 Tenant B ${suffix}`, slug: `p8-b-${suffix}` },
+      }),
+    ]);
+    createdTenantIds.push(tenantA.id, tenantB.id);
+
+    const [wabaA, contactA, contactB] = await Promise.all([
+      adminDb.client.whatsappBusinessAccount.create({
+        data: { tenantId: tenantA.id, metaWabaId: `p8_waba_${suffix}`, displayName: 'WABA A' },
+      }),
+      adminDb.client.contact.create({
+        data: { tenantId: tenantA.id, phoneE164: '+919811111111', name: 'A' },
+      }),
+      adminDb.client.contact.create({
+        data: { tenantId: tenantB.id, phoneE164: '+919822222222', name: 'B' },
+      }),
+    ]);
+
+    const phoneA = await adminDb.client.phoneNumber.create({
+      data: {
+        tenantId: tenantA.id,
+        wabaId: wabaA.id,
+        metaPhoneNumberId: `p8_pn_${suffix}`,
+        displayPhoneNumber: '+91 98000 00000',
+      },
+    });
+
+    const convA = await appDb.withTenantContext(tenantA.id, (tx) =>
+      tx.conversation.create({
+        data: { tenantId: tenantA.id, phoneNumberId: phoneA.id, contactId: contactA.id },
+      }),
+    );
+
+    const msgA = await appDb.withTenantContext(tenantA.id, (tx) =>
+      tx.message.create({
+        data: {
+          tenantId: tenantA.id,
+          conversationId: convA.id,
+          wabaId: wabaA.id,
+          phoneNumberId: phoneA.id,
+          contactId: contactA.id,
+          direction: 'OUTBOUND',
+          type: 'TEXT',
+          status: 'QUEUED',
+          idempotencyKey: `idem-${suffix}`,
+          metaMessageId: `wamid.p8.${suffix}`,
+          payloadJson: { body: 'hi' },
+        },
+      }),
+    );
+
+    // Duplicate idempotencyKey within same tenant blocked
+    await expect(
+      appDb.withTenantContext(tenantA.id, (tx) =>
+        tx.message.create({
+          data: {
+            tenantId: tenantA.id,
+            conversationId: convA.id,
+            wabaId: wabaA.id,
+            phoneNumberId: phoneA.id,
+            contactId: contactA.id,
+            direction: 'OUTBOUND',
+            type: 'TEXT',
+            status: 'QUEUED',
+            idempotencyKey: `idem-${suffix}`,
+            payloadJson: { body: 'dup' },
+          },
+        }),
+      ),
+    ).rejects.toThrow(/Unique constraint/i);
+
+    // Cross-tenant composite FK blocked (Tenant B contact inside Tenant A message)
+    await expect(
+      appDb.withTenantContext(tenantA.id, (tx) =>
+        tx.message.create({
+          data: {
+            tenantId: tenantA.id,
+            conversationId: convA.id,
+            wabaId: wabaA.id,
+            phoneNumberId: phoneA.id,
+            contactId: contactB.id,
+            direction: 'OUTBOUND',
+            type: 'TEXT',
+            status: 'QUEUED',
+            payloadJson: { body: 'cross' },
+          },
+        }),
+      ),
+    ).rejects.toThrow();
+
+    // Append-only message_events: UPDATE and DELETE denied for app_user
+    const ev = await appDb.withTenantContext(tenantA.id, (tx) =>
+      tx.messageEvent.create({
+        data: {
+          tenantId: tenantA.id,
+          messageId: msgA.id,
+          previousStatus: null,
+          eventType: 'QUEUED',
+          source: 'api',
+        },
+      }),
+    );
+
+    await expect(
+      appDb.withTenantContext(tenantA.id, (tx) =>
+        tx.messageEvent.update({ where: { id: ev.id }, data: { eventType: 'SENT' } }),
+      ),
+    ).rejects.toThrow(/permission denied/i);
+
+    await expect(
+      appDb.withTenantContext(tenantA.id, (tx) => tx.messageEvent.delete({ where: { id: ev.id } })),
+    ).rejects.toThrow(/permission denied/i);
+
+    // Tenant B cannot see Tenant A's messages or events
+    const bMessages = await appDb.withTenantContext(tenantB.id, (tx) =>
+      tx.message.findMany({ where: { id: msgA.id } }),
+    );
+    expect(bMessages).toHaveLength(0);
+  });
 });

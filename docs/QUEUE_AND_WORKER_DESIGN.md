@@ -85,3 +85,9 @@ flowchart LR
 - **Producer (`apps/api/src/modules/meta/meta.webhook-ingestor.ts`)**: Enqueues lightweight `{ webhookEventId, tenantId, provider: 'meta', eventType }` jobs with deterministic `jobId = meta-wh-{webhookEventId}`, `attempts: 5`, exponential backoff (`2000ms`), `removeOnComplete: { count: 1000 }`, `removeOnFail: { count: 5000 }`, and `enableOfflineQueue: false` so Redis outages fail fast without blocking HTTP `200` after PostgreSQL persistence.
 - **Recovery (`POST /api/v1/platform-admin/webhooks/recover`)**: Authorized, CSRF-protected, and audited Platform Admin endpoint recovers `PENDING` events with `dispatched_at IS NULL` and retryable `FAILED` events (`attempt_count < 5`).
 - **Consumer (`apps/worker/src/queues/meta-webhook.queue.ts`)**: Claims events atomically inside `runWithWorkerTenantContext(db, tenantId, ...)` (`app_user`), distinguishes `message` / `status` / `other` events, marks `PROCESSED`, retries transient errors (`FAILED`), and moves permanently malformed or exhausted events to `DEAD_LETTER` (`UnrecoverableError`).
+
+## Phase 8: Outbound Messages Queue & Status/Inbound Webhook Processing
+
+- **Queue**: `outbound-messages` (`QUEUE_NAMES.OUTBOUND_MESSAGES`), deterministic `jobId: out-msg-{messageId}`, exponential backoff with jitter, max 5 attempts.
+- **Worker (`apps/worker/src/queues/outbound-message.queue.ts`)**: Atomically claims `QUEUED` rows (`metaMessageId IS NULL`) -> `PROCESSING`, re-checks purpose-specific consent (`CANCELLED` if revoked), enforces per-tenant Redis rate control, sends via Meta Cloud API, stores `wamid` (`SENT`), and never blind-resends on `AMBIGUOUS_TIMEOUT`.
+- **Webhook (`apps/worker/src/queues/meta-webhook.queue.ts`)**: Processes `sent`, `delivered`, `read`, `failed` status events monotonically (never regressing `READ`), deduplicating via `(tenant_id, provider_event_id)`, and persists inbound customer messages (`INBOUND`).

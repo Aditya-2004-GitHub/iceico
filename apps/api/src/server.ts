@@ -8,6 +8,8 @@ import {
   createBullMqWebhookDispatcher,
   MetaWebhookIngestionService,
 } from './modules/meta/meta.webhook-ingestor.js';
+import { createBullMqOutboundDispatcher } from './modules/messages/messages.dispatcher.js';
+import { MessagesRepository } from './modules/messages/messages.repository.js';
 
 async function bootstrap(): Promise<void> {
   const env = parseApiEnv();
@@ -42,6 +44,9 @@ async function bootstrap(): Promise<void> {
   const metaWebhookQueue = env.REDIS_URL
     ? createBullMqWebhookDispatcher(env.REDIS_URL, logger)
     : undefined;
+  const outboundMessageQueue = env.REDIS_URL
+    ? createBullMqOutboundDispatcher(env.REDIS_URL, logger)
+    : undefined;
 
   const app = createApp({
     env,
@@ -52,6 +57,7 @@ async function bootstrap(): Promise<void> {
     platformAdminDb,
     ingestDb,
     metaWebhookDispatcher: metaWebhookQueue?.dispatcher,
+    outboundMessageDispatcher: outboundMessageQueue?.dispatcher,
     readinessChecker: {
       checkPostgres: () => db.checkHealth(),
       checkRedis: (url) => checkRedisReadiness(url),
@@ -69,14 +75,15 @@ async function bootstrap(): Promise<void> {
   const recoveryService = metaWebhookQueue
     ? new MetaWebhookIngestionService(ingestDb, metaWebhookQueue.dispatcher, logger)
     : null;
+  const messagesRecoveryRepo = outboundMessageQueue ? new MessagesRepository(db) : null;
   const recoveryTimer =
-    recoveryService && env.NODE_ENV !== 'test'
+    (recoveryService || messagesRecoveryRepo) && env.NODE_ENV !== 'test'
       ? setInterval(() => {
           if (recoveryInFlight) return;
           recoveryInFlight = true;
-          recoveryService
-            .recoverPendingDispatches(50)
-            .then((res) => {
+          (async () => {
+            if (recoveryService) {
+              const res = await recoveryService.recoverPendingDispatches(50);
               if (
                 res.recovered > 0 ||
                 res.staleReclaimed > 0 ||
@@ -85,11 +92,33 @@ async function bootstrap(): Promise<void> {
               ) {
                 logger.info(res, 'Automatic webhook dispatch recovery cycle completed');
               }
-            })
+            }
+            if (messagesRecoveryRepo && outboundMessageQueue) {
+              const activeTenants = await platformAdminDb.client.tenant.findMany({
+                where: { status: 'ACTIVE', deletedAt: null },
+                select: { id: true },
+                take: 200,
+              });
+              for (const t of activeTenants) {
+                const msgRes = await messagesRecoveryRepo.recoverTenantOutboundDispatches(
+                  t.id,
+                  outboundMessageQueue.dispatcher,
+                  logger,
+                  50,
+                );
+                if (msgRes.recovered > 0 || msgRes.staleReclaimed > 0 || msgRes.failed > 0) {
+                  logger.info(
+                    { tenantId: t.id, ...msgRes },
+                    'Automatic outbound message recovery cycle completed',
+                  );
+                }
+              }
+            }
+          })()
             .catch((err) => {
               logger.warn(
                 { errName: err instanceof Error ? err.name : 'UnknownError' },
-                'Automatic webhook dispatch recovery cycle failed',
+                'Automatic recovery cycle failed',
               );
             })
             .finally(() => {
@@ -123,6 +152,7 @@ async function bootstrap(): Promise<void> {
         platformAdminDb.disconnect(),
         ingestDb.disconnect(),
         metaWebhookQueue?.close() ?? Promise.resolve(),
+        outboundMessageQueue?.close() ?? Promise.resolve(),
       ])
         .then(() => {
           logger.info('HTTP server and databases closed cleanly');

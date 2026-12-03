@@ -31,3 +31,10 @@ No release or pilot launch may proceed unless all of the following pass:
 - **Database (`packages/database`)**: RLS isolation on `contacts`, `contact_groups`, `contact_group_members`, `consent_records`, `message_templates`, unique `(tenant_id, phone_e164)`, composite FK denial, and append-only `consent_records` (`UPDATE` denied).
 - **API (`apps/api/src/__tests__/phase7.integration.test.ts`)**: Contacts CRUD, E.164 normalization, CSV dry-run/import/export, consent transitions/idempotency/suppression, groups membership & cross-tenant isolation, and Meta template sync pagination & WABA ownership.
 - **Frontend (`apps/web/src/app/features/phase7.spec.ts`)**: Component tests for `ContactsListComponent`, `ContactDetailComponent`, `GroupsListComponent`, and `TemplatesListComponent`.
+
+## Phase 8 Test Coverage
+
+- **Database (`packages/database`)**: RLS isolation on `messages` & `message_events`, composite FKs, `(tenant_id, idempotency_key)` uniqueness, and append-only `message_events` (`UPDATE`/`DELETE` denied).
+- **API (`apps/api/src/__tests__/phase8.integration.test.ts`)**: Text/template queueing, consent enforcement, unapproved template rejection, idempotency, cursor pagination, cross-tenant denial, and outbox recovery.
+- **Worker (`apps/worker/src/__tests__/phase8-worker.test.ts`)**: Transient retry, permanent failure, ambiguous timeout non-retry, consent revocation before send, concurrent claim, monotonic webhook status updates, and inbound message persistence.
+- **Frontend (`apps/web/src/app/features/phase8.spec.ts`)**: `MessagesListComponent`, `MessageComposeComponent`, and `MessageDetailComponent`.

@@ -484,3 +484,36 @@ components:
       responses:
         '200':
           description: Template sync summary
+
+  /api/v1/messages/text:
+    post:
+      summary: Queue an outbound WhatsApp text message
+      responses:
+        '202':
+          description: Message queued for asynchronous dispatch
+        '200':
+          description: Idempotent replay of previously queued message
+  /api/v1/messages/template:
+    post:
+      summary: Queue an outbound approved WhatsApp template message
+      responses:
+        '202':
+          description: Template message queued for asynchronous dispatch
+  /api/v1/messages:
+    get:
+      summary: List tenant messages with cursor pagination and filters
+      responses:
+        '200':
+          description: Cursor-paginated message list
+  /api/v1/messages/{messageId}:
+    get:
+      summary: Get message details and append-only status event timeline
+      responses:
+        '200':
+          description: Message details and events
+  /api/v1/contacts/{contactId}/messages:
+    get:
+      summary: List cursor-paginated message history for a contact
+      responses:
+        '200':
+          description: Cursor-paginated contact messages

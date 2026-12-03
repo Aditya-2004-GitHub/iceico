@@ -7,6 +7,20 @@ export const workerEnvSchema = z.object({
   APP_DATABASE_URL: z.string().min(1, 'APP_DATABASE_URL is required for worker runtime'),
   WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(100).default(5),
   WORKER_SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60_000).default(10_000),
+  WORKER_TENANT_RATE_MAX_PER_MIN: z.coerce.number().int().min(1).max(10_000).default(60),
+  META_GRAPH_API_VERSION: z
+    .string()
+    .trim()
+    .regex(/^v\d+\.\d+$/)
+    .default('v26.0'),
+  ACCESS_TOKEN_SECRET: z
+    .string()
+    .min(32)
+    .default('dev_only_local_access_token_secret_32_chars_min'),
+  META_TOKEN_ENCRYPTION_KEY: z.string().min(32).optional(),
+  META_TOKEN_ENCRYPTION_KEY_PREVIOUS: z.string().min(32).optional(),
+  META_TEST_ACCESS_TOKEN: z.string().trim().optional(),
+  META_TEST_WABA_ID: z.string().trim().optional(),
 });
 
 export type WorkerEnv = z.infer<typeof workerEnvSchema>;
