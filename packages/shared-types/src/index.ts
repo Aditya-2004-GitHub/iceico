@@ -251,3 +251,53 @@ export interface CursorPaginatedResultDto<T> {
   nextCursor: string | null;
   hasMore: boolean;
 }
+
+export type ConversationStatusDto = 'OPEN' | 'PENDING' | 'RESOLVED' | 'CLOSED';
+
+export interface ConversationDto {
+  id: string;
+  tenantId: string;
+  phoneNumberId: string;
+  displayPhoneNumber: string;
+  contactId: string;
+  contactName: string | null;
+  contactPhoneE164: string;
+  contactEmail: string | null;
+  contactConsentStatus: ContactConsentStatus;
+  status: ConversationStatusDto;
+  assignedUserId: string | null;
+  assignedUserName: string | null;
+  assignedUserEmail: string | null;
+  unreadCount: number;
+  lastMessagePreview: string | null;
+  lastMessageAt: string | null;
+  closedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface InboxMemberDto {
+  userId: string;
+  name: string;
+  email: string;
+  roleName: string;
+}
+
+export type RealtimeEventName =
+  | 'conversation.created'
+  | 'conversation.updated'
+  | 'conversation.assigned'
+  | 'conversation.closed'
+  | 'conversation.reopened'
+  | 'conversation.unread.updated'
+  | 'message.created'
+  | 'message.status.updated';
+
+export interface RealtimeEventEnvelope<T = Record<string, unknown>> {
+  eventId: string;
+  eventType: RealtimeEventName;
+  tenantId: string;
+  aggregateId: string;
+  occurredAt: string;
+  payload: T;
+}

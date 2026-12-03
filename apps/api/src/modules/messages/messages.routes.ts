@@ -13,6 +13,7 @@ import {
   validateQuery,
 } from '../../common/middleware/validate.middleware.js';
 import { buildErrorResponse } from '../../common/utils/api-response.js';
+import type { RealtimeEventPublisher } from '../../realtime/realtime.events.js';
 import type { OutboundMessageDispatcher } from './messages.dispatcher.js';
 import { MessagesRepository } from './messages.repository.js';
 import { MessagesService } from './messages.service.js';
@@ -31,10 +32,11 @@ export function createMessagesRouter(
   db: DatabaseService,
   logger?: AppLogger,
   outboundDispatcher?: OutboundMessageDispatcher,
+  realtimePublisher?: RealtimeEventPublisher,
 ): Router {
   const router = Router();
   const repository = new MessagesRepository(db);
-  const service = new MessagesService(repository, outboundDispatcher, logger);
+  const service = new MessagesService(repository, outboundDispatcher, logger, realtimePublisher);
   const controller = new MessagesController(repository, service);
 
   const requireAuth = createRequireAuthMiddleware(prisma, env);

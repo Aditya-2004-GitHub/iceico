@@ -91,3 +91,9 @@ flowchart LR
 - **Queue**: `outbound-messages` (`QUEUE_NAMES.OUTBOUND_MESSAGES`), deterministic `jobId: out-msg-{messageId}`, exponential backoff with jitter, max 5 attempts.
 - **Worker (`apps/worker/src/queues/outbound-message.queue.ts`)**: Atomically claims `QUEUED` rows (`metaMessageId IS NULL`) -> `PROCESSING`, re-checks purpose-specific consent (`CANCELLED` if revoked), enforces per-tenant Redis rate control, sends via Meta Cloud API, stores `wamid` (`SENT`), and never blind-resends on `AMBIGUOUS_TIMEOUT`.
 - **Webhook (`apps/worker/src/queues/meta-webhook.queue.ts`)**: Processes `sent`, `delivered`, `read`, `failed` status events monotonically (never regressing `READ`), deduplicating via `(tenant_id, provider_event_id)`, and persists inbound customer messages (`INBOUND`).
+
+## Phase 9: OutboxEvent & Socket.IO Redis Pub/Sub Relay
+
+- **Transactional Outbox (`outbox_events`)**: API (`conversations`, `messages`) and Worker (`outbound-messages`, `meta-webhook-events`) persist `OutboxEvent` records inside the same PostgreSQL transaction as the state change (`conversation.*`, `message.created`, `message.status.updated`).
+- **Post-Commit Publish**: API publishes directly to `RealtimeGateway` (`Socket.IO`) after commit; Worker publishes `RealtimeEventEnvelope` payloads to Redis Pub/Sub (`REALTIME_PUBSUB_CHANNEL`) after commit, which API relays to authenticated tenant/conversation rooms. Both mark `published_at` after emission.
+- **Socket.IO Redis Adapter**: Uses `@socket.io/redis-adapter` when `REDIS_URL` is configured (falling back to in-memory if Redis is unavailable). Redis must remain private on the backend network and never be exposed to browsers.

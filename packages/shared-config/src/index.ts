@@ -11,3 +11,5 @@ export const QUEUE_NAMES = {
   META_WEBHOOK_EVENTS: 'meta-webhook-events',
   OUTBOUND_MESSAGES: 'outbound-messages',
 } as const;
+
+export const REALTIME_PUBSUB_CHANNEL = 'whatsapp_saas:realtime_events' as const;

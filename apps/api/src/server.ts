@@ -10,6 +10,8 @@ import {
 } from './modules/meta/meta.webhook-ingestor.js';
 import { createBullMqOutboundDispatcher } from './modules/messages/messages.dispatcher.js';
 import { MessagesRepository } from './modules/messages/messages.repository.js';
+import type { RealtimeEventPublisher } from './realtime/realtime.events.js';
+import { createRealtimeGateway, type RealtimeGateway } from './realtime/socket.server.js';
 
 async function bootstrap(): Promise<void> {
   const env = parseApiEnv();
@@ -48,6 +50,12 @@ async function bootstrap(): Promise<void> {
     ? createBullMqOutboundDispatcher(env.REDIS_URL, logger)
     : undefined;
 
+  let realtimeGateway: RealtimeGateway | null = null;
+  const realtimePublisher: RealtimeEventPublisher = {
+    publishOutboxEvents: (tenantId, events) =>
+      realtimeGateway?.publisher.publishOutboxEvents(tenantId, events) ?? Promise.resolve(),
+  };
+
   const app = createApp({
     env,
     logger,
@@ -58,6 +66,7 @@ async function bootstrap(): Promise<void> {
     ingestDb,
     metaWebhookDispatcher: metaWebhookQueue?.dispatcher,
     outboundMessageDispatcher: outboundMessageQueue?.dispatcher,
+    realtimePublisher,
     readinessChecker: {
       checkPostgres: () => db.checkHealth(),
       checkRedis: (url) => checkRedisReadiness(url),
@@ -69,6 +78,14 @@ async function bootstrap(): Promise<void> {
       { port: env.API_PORT, environment: env.NODE_ENV },
       'WhatsApp SaaS API server started',
     );
+  });
+
+  realtimeGateway = await createRealtimeGateway({
+    httpServer: server,
+    env,
+    prisma: db.client,
+    db,
+    logger,
   });
 
   let recoveryInFlight = false;
@@ -106,10 +123,18 @@ async function bootstrap(): Promise<void> {
                   logger,
                   50,
                 );
-                if (msgRes.recovered > 0 || msgRes.staleReclaimed > 0 || msgRes.failed > 0) {
+                const outboxRecovered = realtimeGateway
+                  ? await realtimeGateway.recoverPendingOutboxEvents(t.id, 100)
+                  : 0;
+                if (
+                  msgRes.recovered > 0 ||
+                  msgRes.staleReclaimed > 0 ||
+                  msgRes.failed > 0 ||
+                  outboxRecovered > 0
+                ) {
                   logger.info(
-                    { tenantId: t.id, ...msgRes },
-                    'Automatic outbound message recovery cycle completed',
+                    { tenantId: t.id, ...msgRes, outboxRecovered },
+                    'Automatic outbound & outbox recovery cycle completed',
                   );
                 }
               }
@@ -147,6 +172,7 @@ async function bootstrap(): Promise<void> {
       }
 
       Promise.all([
+        realtimeGateway?.close() ?? Promise.resolve(),
         db.disconnect(),
         authAuditDb.disconnect(),
         platformAdminDb.disconnect(),

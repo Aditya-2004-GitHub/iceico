@@ -21,6 +21,12 @@ import { AuthService } from '../../core/services/auth.service';
           </a>
         </li>
         <li class="nav-item">
+          <a class="nav-link text-white" routerLink="/inbox" routerLinkActive="active bg-success">
+            <i class="fa-solid fa-inbox me-2"></i>
+            Shared Inbox
+          </a>
+        </li>
+        <li class="nav-item">
           <a
             class="nav-link text-white"
             routerLink="/contacts"

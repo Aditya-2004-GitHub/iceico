@@ -1,6 +1,7 @@
 import { UnrecoverableError, Worker, type ConnectionOptions } from 'bullmq';
 import {
   ConsentStatus,
+  ConversationStatus,
   type DatabaseService,
   MessageDirection,
   MessageStatus,
@@ -11,6 +12,12 @@ import {
 import { QUEUE_NAMES } from '@whatsapp-saas/shared-config';
 import type { MetaWebhookJobPayload } from '@whatsapp-saas/shared-types';
 import type { WorkerLogger } from '../logger.js';
+import {
+  buildWorkerMessagePreview,
+  buildWorkerOutboxCreateInput,
+  type WorkerOutboxRecord,
+  type WorkerRealtimePublisher,
+} from '../realtime/outbox-publisher.js';
 import { runWithWorkerTenantContext } from './bootstrap.queue.js';
 
 const STATUS_RANK: Record<MessageStatus, number> = {
@@ -62,6 +69,7 @@ async function applyStatusWebhook(
   tenantId: string,
   payload: Record<string, unknown>,
   logger: WorkerLogger,
+  realtimePublisher?: WorkerRealtimePublisher,
 ): Promise<void> {
   const st = payload['status'] as Record<string, unknown>;
   const metaMessageId = typeof st['id'] === 'string' ? st['id'].trim() : '';
@@ -87,10 +95,11 @@ async function applyStatusWebhook(
       ? (errors[0] as Record<string, unknown>)
       : null;
 
-  await runWithWorkerTenantContext(db, tenantId, async (tx) => {
+  const outboxEvents = await runWithWorkerTenantContext(db, tenantId, async (tx) => {
+    const events: WorkerOutboxRecord[] = [];
     const message = await tx.message.findFirst({
       where: { metaMessageId, tenantId },
-      select: { id: true, status: true },
+      select: { id: true, status: true, conversationId: true },
     });
 
     if (!message) {
@@ -98,7 +107,7 @@ async function applyStatusWebhook(
         { tenantId, metaMessageId, nextStatus },
         'No matching tenant message found for Meta status webhook',
       );
-      return;
+      return events;
     }
 
     // Deduplicate provider status events via (tenant_id, provider_event_id)
@@ -117,7 +126,7 @@ async function applyStatusWebhook(
       });
     } catch (err) {
       if (isUniqueConstraintError(err)) {
-        return;
+        return events;
       }
       throw err;
     }
@@ -133,10 +142,10 @@ async function applyStatusWebhook(
         : nextRank > currentRank;
 
     if (!shouldAdvance) {
-      return;
+      return events;
     }
 
-    await tx.message.update({
+    const updatedMsg = await tx.message.update({
       where: { id: message.id },
       data: {
         status: nextStatus,
@@ -157,14 +166,48 @@ async function applyStatusWebhook(
             }
           : {}),
       },
+      select: {
+        id: true,
+        conversationId: true,
+        status: true,
+        sentAt: true,
+        deliveredAt: true,
+        readAt: true,
+        failedAt: true,
+        failureCode: true,
+        failureMessage: true,
+      },
     });
+
+    events.push(
+      await tx.outboxEvent.create({
+        data: buildWorkerOutboxCreateInput(tenantId, 'message.status.updated', updatedMsg.id, {
+          conversationId: updatedMsg.conversationId,
+          messageId: updatedMsg.id,
+          status: updatedMsg.status,
+          sentAt: updatedMsg.sentAt?.toISOString() ?? null,
+          deliveredAt: updatedMsg.deliveredAt?.toISOString() ?? null,
+          readAt: updatedMsg.readAt?.toISOString() ?? null,
+          failedAt: updatedMsg.failedAt?.toISOString() ?? null,
+          failureCode: updatedMsg.failureCode,
+          failureMessage: updatedMsg.failureMessage,
+        }),
+      }),
+    );
+
+    return events;
   });
+
+  if (realtimePublisher && outboxEvents.length > 0) {
+    await realtimePublisher.publishOutboxEvents(tenantId, outboxEvents);
+  }
 }
 
 async function applyInboundMessageWebhook(
   db: DatabaseService,
   tenantId: string,
   payload: Record<string, unknown>,
+  realtimePublisher?: WorkerRealtimePublisher,
 ): Promise<void> {
   const msg = payload['message'] as Record<string, unknown>;
   const metaMessageId = typeof msg['id'] === 'string' ? msg['id'].trim() : '';
@@ -179,27 +222,33 @@ async function applyInboundMessageWebhook(
   const phoneE164 = `+${rawFrom}`;
   const msgType = mapInboundMessageType(typeof msg['type'] === 'string' ? msg['type'] : 'unknown');
   const receivedAt = parseMetaTimestamp(msg['timestamp']);
+  const textObj = msg['text'] as Record<string, unknown> | undefined;
+  const preview = buildWorkerMessagePreview(
+    msgType,
+    typeof textObj?.['body'] === 'string' ? textObj['body'] : '',
+  );
 
-  await runWithWorkerTenantContext(db, tenantId, async (tx) => {
+  const outboxEvents = await runWithWorkerTenantContext(db, tenantId, async (tx) => {
+    const events: WorkerOutboxRecord[] = [];
     const existingMsg = await tx.message.findFirst({
       where: { metaMessageId, tenantId },
       select: { id: true },
     });
     if (existingMsg) {
-      return;
+      return events;
     }
 
     const phone = await tx.phoneNumber.findFirst({
       where: { tenantId, metaPhoneNumberId },
-      select: { id: true, wabaId: true },
+      select: { id: true, wabaId: true, displayPhoneNumber: true },
     });
     if (!phone) {
-      return;
+      return events;
     }
 
     let contact = await tx.contact.findFirst({
       where: { tenantId, phoneE164 },
-      select: { id: true },
+      select: { id: true, name: true, phoneE164: true, email: true, consentStatus: true },
     });
     if (!contact) {
       try {
@@ -210,19 +259,30 @@ async function applyInboundMessageWebhook(
             source: 'whatsapp_inbound',
             consentStatus: ConsentStatus.UNKNOWN,
           },
-          select: { id: true },
+          select: { id: true, name: true, phoneE164: true, email: true, consentStatus: true },
         });
       } catch (err) {
         if (isUniqueConstraintError(err)) {
           contact = await tx.contact.findFirstOrThrow({
             where: { tenantId, phoneE164 },
-            select: { id: true },
+            select: { id: true, name: true, phoneE164: true, email: true, consentStatus: true },
           });
         } else {
           throw err;
         }
       }
     }
+
+    const existingConv = await tx.conversation.findUnique({
+      where: {
+        tenantId_phoneNumberId_contactId: {
+          tenantId,
+          phoneNumberId: phone.id,
+          contactId: contact.id,
+        },
+      },
+      select: { id: true },
+    });
 
     const conversation = await tx.conversation.upsert({
       where: {
@@ -232,12 +292,15 @@ async function applyInboundMessageWebhook(
           contactId: contact.id,
         },
       },
-      update: { lastMessageAt: receivedAt },
+      update: {},
       create: {
         tenantId,
         phoneNumberId: phone.id,
         contactId: contact.id,
         lastMessageAt: receivedAt,
+        lastMessagePreview: preview,
+        unreadCount: 0,
+        status: ConversationStatus.OPEN,
       },
       select: { id: true },
     });
@@ -258,7 +321,22 @@ async function applyInboundMessageWebhook(
           payloadJson: msg as Prisma.InputJsonValue,
           deliveredAt: receivedAt,
         },
-        select: { id: true },
+      });
+
+      const updatedConv = await tx.conversation.update({
+        where: { id: conversation.id },
+        data: {
+          lastMessageAt: receivedAt,
+          lastMessagePreview: preview,
+          unreadCount: { increment: 1 },
+          status: ConversationStatus.OPEN,
+          closedAt: null,
+        },
+        include: {
+          assignee: {
+            include: { user: { select: { id: true, name: true, email: true } } },
+          },
+        },
       });
 
       await tx.messageEvent.create({
@@ -273,13 +351,103 @@ async function applyInboundMessageWebhook(
           occurredAt: receivedAt,
         },
       });
+
+      const conversationDto = {
+        id: updatedConv.id,
+        tenantId: updatedConv.tenantId,
+        phoneNumberId: updatedConv.phoneNumberId,
+        displayPhoneNumber: phone.displayPhoneNumber,
+        contactId: contact.id,
+        contactName: contact.name,
+        contactPhoneE164: contact.phoneE164,
+        contactEmail: contact.email,
+        contactConsentStatus: contact.consentStatus,
+        status: updatedConv.status,
+        assignedUserId: updatedConv.assignedUserId,
+        assignedUserName: updatedConv.assignee?.user.name ?? null,
+        assignedUserEmail: updatedConv.assignee?.user.email ?? null,
+        unreadCount: updatedConv.unreadCount,
+        lastMessagePreview: updatedConv.lastMessagePreview,
+        lastMessageAt: updatedConv.lastMessageAt?.toISOString() ?? null,
+        closedAt: updatedConv.closedAt?.toISOString() ?? null,
+        createdAt: updatedConv.createdAt.toISOString(),
+        updatedAt: updatedConv.updatedAt.toISOString(),
+      };
+
+      const messageDto = {
+        id: created.id,
+        tenantId: created.tenantId,
+        conversationId: created.conversationId,
+        wabaId: created.wabaId,
+        phoneNumberId: created.phoneNumberId,
+        displayPhoneNumber: phone.displayPhoneNumber,
+        contactId: created.contactId,
+        contactName: contact.name,
+        contactPhoneE164: contact.phoneE164,
+        direction: created.direction,
+        type: created.type,
+        status: created.status,
+        purpose: created.purpose,
+        templateId: created.templateId,
+        templateName: created.templateName,
+        templateLanguage: created.templateLanguage,
+        metaMessageId: created.metaMessageId,
+        idempotencyKey: created.idempotencyKey,
+        failureCode: created.failureCode,
+        failureMessage: created.failureMessage,
+        attemptCount: created.attemptCount,
+        payload: msg,
+        dispatchedAt: null,
+        sentAt: null,
+        deliveredAt: created.deliveredAt?.toISOString() ?? null,
+        readAt: null,
+        failedAt: null,
+        cancelledAt: null,
+        createdAt: created.createdAt.toISOString(),
+        updatedAt: created.updatedAt.toISOString(),
+      };
+
+      events.push(
+        await tx.outboxEvent.create({
+          data: buildWorkerOutboxCreateInput(
+            tenantId,
+            existingConv ? 'conversation.updated' : 'conversation.created',
+            conversation.id,
+            { conversation: conversationDto },
+          ),
+        }),
+      );
+      events.push(
+        await tx.outboxEvent.create({
+          data: buildWorkerOutboxCreateInput(
+            tenantId,
+            'conversation.unread.updated',
+            conversation.id,
+            { conversationId: updatedConv.id, unreadCount: updatedConv.unreadCount },
+          ),
+        }),
+      );
+      events.push(
+        await tx.outboxEvent.create({
+          data: buildWorkerOutboxCreateInput(tenantId, 'message.created', created.id, {
+            conversationId: conversation.id,
+            message: messageDto,
+          }),
+        }),
+      );
     } catch (err) {
       if (isUniqueConstraintError(err)) {
-        return;
+        return events;
       }
       throw err;
     }
+
+    return events;
   });
+
+  if (realtimePublisher && outboxEvents.length > 0) {
+    await realtimePublisher.publishOutboxEvents(tenantId, outboxEvents);
+  }
 }
 
 export type MetaWebhookProcessOutcome =
@@ -303,6 +471,7 @@ export async function processMetaWebhookJob(
   options?: {
     maxAttempts?: number;
     hooks?: MetaWebhookProcessorHooks;
+    realtimePublisher?: WorkerRealtimePublisher;
   },
 ): Promise<{ outcome: MetaWebhookProcessOutcome }> {
   const maxAttempts = options?.maxAttempts ?? 5;
@@ -377,11 +546,11 @@ export async function processMetaWebhookJob(
     let outcome: MetaWebhookProcessOutcome = 'processed_other';
 
     if (kind === 'message') {
-      await applyInboundMessageWebhook(db, jobData.tenantId, payload);
+      await applyInboundMessageWebhook(db, jobData.tenantId, payload, options?.realtimePublisher);
       await options?.hooks?.onMessage?.(claimed.id, jobData.tenantId);
       outcome = 'processed_message';
     } else if (kind === 'status') {
-      await applyStatusWebhook(db, jobData.tenantId, payload, logger);
+      await applyStatusWebhook(db, jobData.tenantId, payload, logger, options?.realtimePublisher);
       await options?.hooks?.onStatus?.(claimed.id, jobData.tenantId);
       outcome = 'processed_status';
     } else {
@@ -448,12 +617,13 @@ export function registerMetaWebhookWorker(
   db: DatabaseService,
   concurrency: number,
   logger: WorkerLogger,
+  realtimePublisher?: WorkerRealtimePublisher,
 ): Worker<MetaWebhookJobPayload> {
   const worker = new Worker<MetaWebhookJobPayload>(
     QUEUE_NAMES.META_WEBHOOK_EVENTS,
     async (job) => {
       const maxAttempts = typeof job.opts.attempts === 'number' ? job.opts.attempts : 5;
-      await processMetaWebhookJob(db, job.data, logger, { maxAttempts });
+      await processMetaWebhookJob(db, job.data, logger, { maxAttempts, realtimePublisher });
     },
     {
       connection,

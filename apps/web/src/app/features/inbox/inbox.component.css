@@ -1,0 +1,97 @@
+.inbox-shell {
+  display: grid;
+  grid-template-columns: 320px minmax(0, 1fr) 300px;
+  height: calc(100vh - 105px);
+  min-height: 540px;
+  background-color: #fff;
+  border: 1px solid #dee2e6;
+  border-radius: 0.5rem;
+  overflow: hidden;
+}
+
+.inbox-col {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.inbox-list-col {
+  border-right: 1px solid #dee2e6;
+}
+
+.inbox-detail-col {
+  border-left: 1px solid #dee2e6;
+  background-color: #f8f9fa;
+}
+
+.inbox-scroll {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.inbox-thread-bg {
+  background-color: #f4f6f8;
+}
+
+.inbox-conv-item {
+  cursor: pointer;
+  border-bottom: 1px solid #f1f3f5;
+  transition: background-color 0.15s ease;
+}
+
+.inbox-conv-item:hover {
+  background-color: #f8f9fa;
+}
+
+.inbox-conv-item.active {
+  background-color: #e9f7ef;
+  border-left: 3px solid #198754;
+}
+
+.msg-bubble {
+  max-width: 75%;
+  border-radius: 0.75rem;
+  padding: 0.5rem 0.75rem;
+  word-break: break-word;
+}
+
+.msg-inbound {
+  background-color: #fff;
+  border: 1px solid #dee2e6;
+}
+
+.msg-outbound {
+  background-color: #d1e7dd;
+  border: 1px solid #badbcc;
+}
+
+@media (max-width: 1199.98px) {
+  .inbox-shell {
+    grid-template-columns: 280px minmax(0, 1fr);
+  }
+  .inbox-detail-col {
+    display: none;
+  }
+  .inbox-detail-col.show-drawer {
+    display: flex;
+    position: fixed;
+    top: 53px;
+    right: 0;
+    bottom: 0;
+    width: 300px;
+    z-index: 1040;
+    box-shadow: -4px 0 12px rgba(0, 0, 0, 0.12);
+  }
+}
+
+@media (max-width: 767.98px) {
+  .inbox-shell {
+    grid-template-columns: minmax(0, 1fr);
+    height: calc(100vh - 96px);
+  }
+  .inbox-list-col.hide-mobile,
+  .inbox-thread-col.hide-mobile {
+    display: none;
+  }
+}

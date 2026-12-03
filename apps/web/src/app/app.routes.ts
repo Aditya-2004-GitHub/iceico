@@ -22,6 +22,11 @@ export const routes: Routes = [
           import('./features/dashboard/dashboard.component').then((m) => m.DashboardComponent),
       },
       {
+        path: 'inbox',
+        loadComponent: () =>
+          import('./features/inbox/inbox.component').then((m) => m.InboxComponent),
+      },
+      {
         path: 'contacts',
         loadComponent: () =>
           import('./features/contacts/contacts-list.component').then(

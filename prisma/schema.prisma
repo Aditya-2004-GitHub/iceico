@@ -485,15 +485,18 @@ model ConsentRecord {
 // ============================================================================
 
 model Conversation {
-  id             String             @id @default(uuid()) @db.Uuid
-  tenantId       String             @map("tenant_id") @db.Uuid
-  phoneNumberId  String             @map("phone_number_id") @db.Uuid
-  contactId      String             @map("contact_id") @db.Uuid
-  status         ConversationStatus @default(OPEN)
-  assignedUserId String?            @map("assigned_user_id") @db.Uuid
-  lastMessageAt  DateTime?          @map("last_message_at") @db.Timestamptz(6)
-  createdAt      DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt      DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id                 String             @id @default(uuid()) @db.Uuid
+  tenantId           String             @map("tenant_id") @db.Uuid
+  phoneNumberId      String             @map("phone_number_id") @db.Uuid
+  contactId          String             @map("contact_id") @db.Uuid
+  status             ConversationStatus @default(OPEN)
+  assignedUserId     String?            @map("assigned_user_id") @db.Uuid
+  unreadCount        Int                @default(0) @map("unread_count")
+  lastMessagePreview String?            @map("last_message_preview") @db.VarChar(240)
+  lastMessageAt      DateTime?          @map("last_message_at") @db.Timestamptz(6)
+  closedAt           DateTime?          @map("closed_at") @db.Timestamptz(6)
+  createdAt          DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   tenant      Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   phoneNumber PhoneNumber       @relation(fields: [tenantId, phoneNumberId], references: [tenantId, id], onDelete: Cascade)
@@ -504,6 +507,8 @@ model Conversation {
   @@unique([tenantId, id])
   @@unique([tenantId, phoneNumberId, contactId])
   @@index([tenantId, status, lastMessageAt(sort: Desc)])
+  @@index([tenantId, assignedUserId, status, lastMessageAt(sort: Desc)])
+  @@index([tenantId, unreadCount])
   @@map("conversations")
 }
 

@@ -21,6 +21,7 @@
     "@whatsapp-saas/shared-types": "0.1.0",
     "bootstrap": "^5.3.9",
     "rxjs": "~7.8.0",
+    "socket.io-client": "^4.8.4",
     "tslib": "^2.3.0"
   },
   "devDependencies": {

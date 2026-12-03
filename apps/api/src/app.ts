@@ -14,6 +14,7 @@ import { createErrorHandlerMiddleware } from './common/middleware/error-handler.
 import type { MetaGraphClient } from './modules/meta/meta.client.js';
 import type { MetaWebhookQueueDispatcher } from './modules/meta/meta.webhook-ingestor.js';
 import type { OutboundMessageDispatcher } from './modules/messages/messages.dispatcher.js';
+import type { RealtimeEventPublisher } from './realtime/realtime.events.js';
 import { createV1Router, type ReadinessChecker } from './routes/v1.routes.js';
 
 export interface CreateAppOptions {
@@ -29,6 +30,7 @@ export interface CreateAppOptions {
   metaClient?: MetaGraphClient;
   metaWebhookDispatcher?: MetaWebhookQueueDispatcher;
   outboundMessageDispatcher?: OutboundMessageDispatcher;
+  realtimePublisher?: RealtimeEventPublisher;
 }
 
 export function createApp({
@@ -44,6 +46,7 @@ export function createApp({
   metaClient,
   metaWebhookDispatcher,
   outboundMessageDispatcher,
+  realtimePublisher,
 }: CreateAppOptions): Express {
   const app = express();
 
@@ -108,6 +111,7 @@ export function createApp({
       ingestDb,
       metaWebhookDispatcher,
       outboundMessageDispatcher,
+      realtimePublisher,
     ),
   );
 

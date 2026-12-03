@@ -23,6 +23,8 @@ import { createGroupsRouter } from '../modules/groups/groups.routes.js';
 import { createTemplatesRouter } from '../modules/templates/templates.routes.js';
 import type { OutboundMessageDispatcher } from '../modules/messages/messages.dispatcher.js';
 import { createMessagesRouter } from '../modules/messages/messages.routes.js';
+import { createConversationsRouter } from '../modules/conversations/conversations.routes.js';
+import type { RealtimeEventPublisher } from '../realtime/realtime.events.js';
 
 export interface ReadinessChecker {
   checkPostgres: (url: string | undefined) => Promise<DependencyCheckResult>;
@@ -54,6 +56,7 @@ export function createV1Router(
   ingestDb?: DatabaseService,
   metaWebhookDispatcher?: MetaWebhookQueueDispatcher,
   outboundMessageDispatcher?: OutboundMessageDispatcher,
+  realtimePublisher?: RealtimeEventPublisher,
 ): Router {
   const router = Router();
 
@@ -113,7 +116,14 @@ export function createV1Router(
     router.use('/contacts', createContactsRouter(prisma, env, db, logger));
     router.use('/groups', createGroupsRouter(prisma, env, db));
     router.use('/templates', createTemplatesRouter(prisma, env, db, logger, metaClient));
-    router.use('/', createMessagesRouter(prisma, env, db, logger, outboundMessageDispatcher));
+    router.use(
+      '/conversations',
+      createConversationsRouter(prisma, env, db, logger, realtimePublisher),
+    );
+    router.use(
+      '/',
+      createMessagesRouter(prisma, env, db, logger, outboundMessageDispatcher, realtimePublisher),
+    );
   }
   router.use(
     '/webhooks/meta',

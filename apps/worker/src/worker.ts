@@ -11,6 +11,7 @@ import {
   registerOutboundMessageWorker,
   type TenantRateLimiter,
 } from './queues/outbound-message.queue.js';
+import { createRedisWorkerRealtimePublisher } from './realtime/outbox-publisher.js';
 
 async function bootstrap(): Promise<void> {
   const env = parseWorkerEnv();
@@ -33,6 +34,8 @@ async function bootstrap(): Promise<void> {
   const pong = await redis.ping();
   logger.info({ pong, concurrency: env.WORKER_CONCURRENCY }, 'Worker connected to Redis');
 
+  const realtimePublisher = createRedisWorkerRealtimePublisher(redis, db, logger);
+
   const bootstrapWorker = registerBootstrapWorker(
     redis as unknown as ConnectionOptions,
     env.WORKER_CONCURRENCY,
@@ -43,6 +46,7 @@ async function bootstrap(): Promise<void> {
     db,
     env.WORKER_CONCURRENCY,
     logger,
+    realtimePublisher,
   );
   const rateLimitLua = `
     local count = redis.call('INCR', KEYS[1])
@@ -73,6 +77,7 @@ async function bootstrap(): Promise<void> {
     env.WORKER_CONCURRENCY,
     logger,
     tenantRateLimiter,
+    realtimePublisher,
   );
 
   let shuttingDown = false;

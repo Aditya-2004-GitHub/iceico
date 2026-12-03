@@ -93,3 +93,13 @@ Standard error codes include `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `VALIDATI
 - `GET /api/v1/messages` (`contacts:read`) — Cursor-paginated tenant message history with direction, status, type, contactId, and date range filters.
 - `GET /api/v1/messages/:messageId` (`contacts:read`) — Message details and append-only `MessageEvent` timeline.
 - `GET /api/v1/contacts/:contactId/messages` (`contacts:read`) — Cursor-paginated message history for a specific contact.
+
+## Phase 9 Endpoints: Shared Inbox & Realtime
+
+- `GET /api/v1/conversations` (`contacts:read`) — Cursor-paginated tenant conversation list with search, status, assignment (`all`/`mine`/`unassigned`/`assigned`), `unreadOnly` filters, and `unreadConversations` count.
+- `GET /api/v1/conversations/members` (`contacts:read`) — Active workspace members eligible for conversation assignment.
+- `GET /api/v1/conversations/:conversationId` (`contacts:read`) — Conversation summary with contact and assignee metadata.
+- `GET /api/v1/conversations/:conversationId/messages` (`contacts:read`) — Cursor-paginated chronological message history for a conversation.
+- `PATCH /api/v1/conversations/:conversationId/assignment` (`messages:send`, CSRF) — Assign, reassign, or unassign a conversation to an active tenant member (with audit log & `OutboxEvent`).
+- `PATCH /api/v1/conversations/:conversationId/status` (`messages:send`, CSRF) — Open, close, resolve, or mark pending a conversation (with audit log & `OutboxEvent`).
+- `POST /api/v1/conversations/:conversationId/read` (`contacts:read`, CSRF) — Reset `unread_count` to `0` and emit `conversation.unread.updated`.

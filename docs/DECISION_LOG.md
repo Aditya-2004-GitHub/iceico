@@ -45,3 +45,8 @@
 
 - **Decision**: Treat HTTP timeouts after outbound Meta `POST /{phoneNumberId}/messages` dispatch as `AMBIGUOUS_TIMEOUT` (`FAILED` + `UnrecoverableError`) rather than blindly retrying, preventing duplicate customer messages if Meta already accepted the request. Persist `message_events` as append-only (`REVOKE UPDATE, DELETE`) with monotonic status progression (`QUEUED -> PROCESSING -> SENT -> DELIVERED -> READ`).
 - **Status**: Accepted (Phase 8).
+
+## ADR-018: Phase 9 Shared Inbox, Socket.IO Cookie Auth & OutboxEvent Relay
+
+- **Decision**: Extend `conversations` with `unread_count`, `last_message_preview`, and `closed_at` rather than duplicating conversation tables; authenticate Socket.IO using the existing `wa_access` `HttpOnly` cookie and `Session`/`TenantMembership` checks; persist `OutboxEvent` rows transactionally and emit realtime updates only after DB commit (bridging Worker -> API via private Redis Pub/Sub and `@socket.io/redis-adapter`), treating PostgreSQL REST APIs as the authoritative source of truth on reconnect.
+- **Status**: Accepted (Phase 9).

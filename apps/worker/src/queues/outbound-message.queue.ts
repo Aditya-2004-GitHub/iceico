@@ -8,6 +8,11 @@ import {
 import { QUEUE_NAMES } from '@whatsapp-saas/shared-config';
 import type { OutboundMessageJobPayload } from '@whatsapp-saas/shared-types';
 import type { WorkerLogger } from '../logger.js';
+import {
+  buildWorkerOutboxCreateInput,
+  type WorkerOutboxRecord,
+  type WorkerRealtimePublisher,
+} from '../realtime/outbox-publisher.js';
 import { runWithWorkerTenantContext } from './bootstrap.queue.js';
 import {
   decryptWorkerMetaCredential,
@@ -70,6 +75,7 @@ export async function processOutboundMessageJob(
   config: OutboundWorkerConfig,
   logger: WorkerLogger,
   rateLimiter?: TenantRateLimiter,
+  realtimePublisher?: WorkerRealtimePublisher,
 ): Promise<{ outcome: OutboundProcessOutcome }> {
   const maxAttempts = config.maxAttempts ?? 5;
 
@@ -128,8 +134,8 @@ export async function processOutboundMessageJob(
       claimed.contact.consentRecords,
     )
   ) {
-    await runWithWorkerTenantContext(db, jobData.tenantId, async (tx) => {
-      await tx.message.update({
+    const cancelledOutbox = await runWithWorkerTenantContext(db, jobData.tenantId, async (tx) => {
+      const updated = await tx.message.update({
         where: { id: claimed.id },
         data: {
           status: MessageStatus.CANCELLED,
@@ -137,6 +143,14 @@ export async function processOutboundMessageJob(
           processingStartedAt: null,
           failureCode: 'CONSENT_REVOKED',
           failureMessage: 'Recipient consent no longer permits sending this message',
+        },
+        select: {
+          id: true,
+          conversationId: true,
+          status: true,
+          cancelledAt: true,
+          failureCode: true,
+          failureMessage: true,
         },
       });
       await tx.messageEvent.create({
@@ -148,7 +162,27 @@ export async function processOutboundMessageJob(
           source: 'worker_consent_recheck',
         },
       });
+      return [
+        await tx.outboxEvent.create({
+          data: buildWorkerOutboxCreateInput(
+            jobData.tenantId,
+            'message.status.updated',
+            updated.id,
+            {
+              conversationId: updated.conversationId,
+              messageId: updated.id,
+              status: updated.status,
+              cancelledAt: updated.cancelledAt?.toISOString() ?? null,
+              failureCode: updated.failureCode,
+              failureMessage: updated.failureMessage,
+            },
+          ),
+        }),
+      ];
     });
+    if (realtimePublisher) {
+      await realtimePublisher.publishOutboxEvents(jobData.tenantId, cancelledOutbox);
+    }
 
     logger.info(
       { messageId: claimed.id, tenantId: jobData.tenantId, purpose: claimed.purpose },
@@ -252,8 +286,8 @@ export async function processOutboundMessageJob(
           });
 
     const response = acceptedResponse;
-    await runWithWorkerTenantContext(db, jobData.tenantId, async (tx) => {
-      await tx.message.update({
+    const sentOutbox = await runWithWorkerTenantContext(db, jobData.tenantId, async (tx) => {
+      const updated = await tx.message.update({
         where: { id: claimed.id },
         data: {
           status: MessageStatus.SENT,
@@ -263,6 +297,7 @@ export async function processOutboundMessageJob(
           failureCode: null,
           failureMessage: null,
         },
+        select: { id: true, conversationId: true, status: true, sentAt: true, metaMessageId: true },
       });
       await tx.messageEvent.create({
         data: {
@@ -274,7 +309,26 @@ export async function processOutboundMessageJob(
           providerEventId: `${response.messageId}:accepted`,
         },
       });
+      return [
+        await tx.outboxEvent.create({
+          data: buildWorkerOutboxCreateInput(
+            jobData.tenantId,
+            'message.status.updated',
+            updated.id,
+            {
+              conversationId: updated.conversationId,
+              messageId: updated.id,
+              status: updated.status,
+              sentAt: updated.sentAt?.toISOString() ?? null,
+              metaMessageId: updated.metaMessageId,
+            },
+          ),
+        }),
+      ];
     });
+    if (realtimePublisher) {
+      await realtimePublisher.publishOutboxEvents(jobData.tenantId, sentOutbox);
+    }
 
     logger.info(
       {
@@ -295,6 +349,7 @@ export async function processOutboundMessageJob(
         claimed.id,
         'META_ACCEPT_PERSIST_FAILED',
         'Meta accepted the message, but persisting the provider message ID failed; delivery state is unknown',
+        realtimePublisher,
       );
       throw new UnrecoverableError(
         'Meta accepted the message, but persisting the provider message ID failed',
@@ -305,7 +360,14 @@ export async function processOutboundMessageJob(
 
     // Ambiguous timeout or post-dispatch network reset: mark UNKNOWN and DO NOT resend
     if (sendErr?.category === 'AMBIGUOUS_TIMEOUT' || sendErr?.category === 'AMBIGUOUS_NETWORK') {
-      await markAmbiguousOutcome(db, jobData.tenantId, claimed.id, sendErr.code, sendErr.message);
+      await markAmbiguousOutcome(
+        db,
+        jobData.tenantId,
+        claimed.id,
+        sendErr.code,
+        sendErr.message,
+        realtimePublisher,
+      );
       throw new UnrecoverableError(sendErr.message);
     }
 
@@ -316,6 +378,7 @@ export async function processOutboundMessageJob(
         claimed.id,
         sendErr?.providerCode ?? sendErr?.code ?? 'META_SEND_FAILED',
         sanitizeFailureMessage(sendErr?.message ?? 'Permanent outbound send failure'),
+        realtimePublisher,
       );
       throw new UnrecoverableError(sendErr?.message ?? 'Permanent outbound send failure');
     }
@@ -367,28 +430,54 @@ async function markAmbiguousOutcome(
   messageId: string,
   failureCode: string,
   failureMessage: string,
+  realtimePublisher?: WorkerRealtimePublisher,
 ): Promise<void> {
-  await runWithWorkerTenantContext(db, tenantId, async (tx) => {
-    await tx.message.update({
-      where: { id: messageId },
-      data: {
-        status: MessageStatus.UNKNOWN,
-        failedAt: null,
-        processingStartedAt: null,
-        failureCode: failureCode.slice(0, 64),
-        failureMessage: sanitizeFailureMessage(failureMessage),
-      },
-    });
-    await tx.messageEvent.create({
-      data: {
-        tenantId,
-        messageId,
-        previousStatus: MessageStatus.PROCESSING,
-        eventType: MessageStatus.UNKNOWN,
-        source: 'worker_ambiguous',
-      },
-    });
-  });
+  const events: WorkerOutboxRecord[] = await runWithWorkerTenantContext(
+    db,
+    tenantId,
+    async (tx) => {
+      const updated = await tx.message.update({
+        where: { id: messageId },
+        data: {
+          status: MessageStatus.UNKNOWN,
+          failedAt: null,
+          processingStartedAt: null,
+          failureCode: failureCode.slice(0, 64),
+          failureMessage: sanitizeFailureMessage(failureMessage),
+        },
+        select: {
+          id: true,
+          conversationId: true,
+          status: true,
+          failureCode: true,
+          failureMessage: true,
+        },
+      });
+      await tx.messageEvent.create({
+        data: {
+          tenantId,
+          messageId,
+          previousStatus: MessageStatus.PROCESSING,
+          eventType: MessageStatus.UNKNOWN,
+          source: 'worker_ambiguous',
+        },
+      });
+      return [
+        await tx.outboxEvent.create({
+          data: buildWorkerOutboxCreateInput(tenantId, 'message.status.updated', updated.id, {
+            conversationId: updated.conversationId,
+            messageId: updated.id,
+            status: updated.status,
+            failureCode: updated.failureCode,
+            failureMessage: updated.failureMessage,
+          }),
+        }),
+      ];
+    },
+  );
+  if (realtimePublisher) {
+    await realtimePublisher.publishOutboxEvents(tenantId, events);
+  }
 }
 
 async function markPermanentFailure(
@@ -397,28 +486,56 @@ async function markPermanentFailure(
   messageId: string,
   failureCode: string,
   failureMessage: string,
+  realtimePublisher?: WorkerRealtimePublisher,
 ): Promise<void> {
-  await runWithWorkerTenantContext(db, tenantId, async (tx) => {
-    await tx.message.update({
-      where: { id: messageId },
-      data: {
-        status: MessageStatus.FAILED,
-        failedAt: new Date(),
-        processingStartedAt: null,
-        failureCode: failureCode.slice(0, 64),
-        failureMessage: sanitizeFailureMessage(failureMessage),
-      },
-    });
-    await tx.messageEvent.create({
-      data: {
-        tenantId,
-        messageId,
-        previousStatus: MessageStatus.PROCESSING,
-        eventType: MessageStatus.FAILED,
-        source: 'worker_failure',
-      },
-    });
-  });
+  const events: WorkerOutboxRecord[] = await runWithWorkerTenantContext(
+    db,
+    tenantId,
+    async (tx) => {
+      const updated = await tx.message.update({
+        where: { id: messageId },
+        data: {
+          status: MessageStatus.FAILED,
+          failedAt: new Date(),
+          processingStartedAt: null,
+          failureCode: failureCode.slice(0, 64),
+          failureMessage: sanitizeFailureMessage(failureMessage),
+        },
+        select: {
+          id: true,
+          conversationId: true,
+          status: true,
+          failedAt: true,
+          failureCode: true,
+          failureMessage: true,
+        },
+      });
+      await tx.messageEvent.create({
+        data: {
+          tenantId,
+          messageId,
+          previousStatus: MessageStatus.PROCESSING,
+          eventType: MessageStatus.FAILED,
+          source: 'worker_failure',
+        },
+      });
+      return [
+        await tx.outboxEvent.create({
+          data: buildWorkerOutboxCreateInput(tenantId, 'message.status.updated', updated.id, {
+            conversationId: updated.conversationId,
+            messageId: updated.id,
+            status: updated.status,
+            failedAt: updated.failedAt?.toISOString() ?? null,
+            failureCode: updated.failureCode,
+            failureMessage: updated.failureMessage,
+          }),
+        }),
+      ];
+    },
+  );
+  if (realtimePublisher) {
+    await realtimePublisher.publishOutboxEvents(tenantId, events);
+  }
 }
 
 export function registerOutboundMessageWorker(
@@ -429,6 +546,7 @@ export function registerOutboundMessageWorker(
   concurrency: number,
   logger: WorkerLogger,
   rateLimiter?: TenantRateLimiter,
+  realtimePublisher?: WorkerRealtimePublisher,
 ): Worker<OutboundMessageJobPayload> {
   const worker = new Worker<OutboundMessageJobPayload>(
     QUEUE_NAMES.OUTBOUND_MESSAGES,
@@ -442,6 +560,7 @@ export function registerOutboundMessageWorker(
           { ...config, maxAttempts },
           logger,
           rateLimiter,
+          realtimePublisher,
         );
       } catch (err) {
         if (err instanceof RateLimitDeferredError && token) {

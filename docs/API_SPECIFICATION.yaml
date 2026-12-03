@@ -517,3 +517,45 @@ components:
       responses:
         '200':
           description: Cursor-paginated contact messages
+  /api/v1/conversations:
+    get:
+      summary: List cursor-paginated tenant conversations for Shared Inbox
+      responses:
+        '200':
+          description: Paginated conversations with unread count
+  /api/v1/conversations/members:
+    get:
+      summary: List active assignable workspace members
+      responses:
+        '200':
+          description: Active tenant members
+  /api/v1/conversations/{conversationId}:
+    get:
+      summary: Get conversation details
+      responses:
+        '200':
+          description: Conversation details
+  /api/v1/conversations/{conversationId}/messages:
+    get:
+      summary: List cursor-paginated messages for a conversation
+      responses:
+        '200':
+          description: Paginated conversation messages
+  /api/v1/conversations/{conversationId}/assignment:
+    patch:
+      summary: Assign, reassign, or unassign a conversation
+      responses:
+        '200':
+          description: Updated conversation assignment
+  /api/v1/conversations/{conversationId}/status:
+    patch:
+      summary: Update conversation status (open, pending, resolved, closed)
+      responses:
+        '200':
+          description: Updated conversation status
+  /api/v1/conversations/{conversationId}/read:
+    post:
+      summary: Mark conversation as read (reset unread count)
+      responses:
+        '200':
+          description: Updated conversation unread count

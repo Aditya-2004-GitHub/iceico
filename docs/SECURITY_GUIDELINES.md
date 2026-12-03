@@ -117,3 +117,9 @@ Security controls (authentication, RBAC, tenant isolation, Zod validation, webho
 - **Two-Stage Consent Enforcement**: Purpose-specific consent (`whatsapp_marketing`, `whatsapp_transactional`, `whatsapp_utility`) is checked at API enqueue AND re-checked immediately before Meta dispatch in the worker (`CANCELLED` if revoked).
 - **Ambiguous Timeout Safety**: Network timeouts after POST dispatch throw `UnrecoverableError` (`AMBIGUOUS_TIMEOUT`) rather than blindly resending and duplicating customer messages.
 - **Zero-PII Logging**: Message bodies, recipient phone numbers, and Meta access tokens are never written to Pino logs or `audit_logs.metadata_json`.
+
+## Phase 9 Security Controls: Socket.IO & Shared Inbox Isolation
+
+- **Cookie-Authenticated Socket.IO Handshake**: Validates `wa_access` JWT, checks `Session` (`revokedAt IS NULL`, `expiresAt > now()`, `tid === activeTenantId`), and verifies active `TenantMembership` + `contacts:read` permission inside `withTenantAndUserContext`.
+- **Server-Derived Rooms & Subscription Checks**: Clients never supply `tenantId` or raw room names; `tenant:{tenantId}` is joined automatically from the verified session, and `conversation:subscribe` verifies the `conversationId` belongs to `socket.data.tenantId` under RLS before joining `tenant:{tenantId}:conversation:{conversationId}`.
+- **Assignment & Status Validation**: `PATCH /api/v1/conversations/:conversationId/assignment` verifies the target `assignedUserId` holds an `ACTIVE` `TenantMembership` in the same tenant, and writes immutable `AuditLog` entries.

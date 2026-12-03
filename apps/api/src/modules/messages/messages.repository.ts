@@ -1,5 +1,6 @@
 import {
   ConsentStatus,
+  ConversationStatus,
   type DatabaseService,
   MessageDirection,
   MessageStatus,
@@ -16,6 +17,11 @@ import type {
 } from '@whatsapp-saas/shared-types';
 import { AppError, NotFoundError, ValidationError } from '../../common/errors/app-error.js';
 import type { AppLogger } from '../../common/logger/logger.js';
+import {
+  buildMessagePreview,
+  buildOutboxCreateInput,
+  type OutboxEventRecord,
+} from '../../realtime/realtime.events.js';
 import type { OutboundMessageDispatcher } from './messages.dispatcher.js';
 import type {
   ListMessagesQueryDto,
@@ -156,7 +162,11 @@ export class MessagesRepository {
     dto: SendTextMessageDto;
     idempotencyKey?: string;
     ip?: string;
-  }): Promise<{ message: MessageDto; idempotent: boolean }> {
+  }): Promise<{
+    message: MessageDto;
+    idempotent: boolean;
+    realtimeOutboxEvents?: OutboxEventRecord[];
+  }> {
     const key = params.idempotencyKey ?? params.dto.idempotencyKey ?? null;
 
     try {
@@ -217,6 +227,7 @@ export class MessagesRepository {
         }
 
         const now = new Date();
+        const preview = buildMessagePreview(MessageType.TEXT, { body: params.dto.body });
         const conversation = await tx.conversation.upsert({
           where: {
             tenantId_phoneNumberId_contactId: {
@@ -225,12 +236,18 @@ export class MessagesRepository {
               contactId: contact.id,
             },
           },
-          update: { lastMessageAt: now },
+          update: {
+            lastMessageAt: now,
+            lastMessagePreview: preview,
+            status: ConversationStatus.OPEN,
+            closedAt: null,
+          },
           create: {
             tenantId: params.tenantId,
             phoneNumberId: phone.id,
             contactId: contact.id,
             lastMessageAt: now,
+            lastMessagePreview: preview,
           },
           select: { id: true },
         });
@@ -295,7 +312,25 @@ export class MessagesRepository {
           },
         });
 
-        return { message: mapMessageDto(created), idempotent: false };
+        const messageDto = mapMessageDto(created);
+        const realtimeOutboxEvents: OutboxEventRecord[] = [
+          await tx.outboxEvent.create({
+            data: buildOutboxCreateInput(params.tenantId, 'message.created', messageDto.id, {
+              conversationId: conversation.id,
+              message: messageDto,
+            }),
+          }),
+          await tx.outboxEvent.create({
+            data: buildOutboxCreateInput(params.tenantId, 'conversation.updated', conversation.id, {
+              conversationId: conversation.id,
+              lastMessagePreview: preview,
+              lastMessageAt: now.toISOString(),
+              status: 'OPEN',
+            }),
+          }),
+        ];
+
+        return { message: messageDto, idempotent: false, realtimeOutboxEvents };
       });
     } catch (error) {
       if (key && isUniqueConstraintError(error)) {
@@ -322,7 +357,11 @@ export class MessagesRepository {
     dto: SendTemplateMessageDto;
     idempotencyKey?: string;
     ip?: string;
-  }): Promise<{ message: MessageDto; idempotent: boolean }> {
+  }): Promise<{
+    message: MessageDto;
+    idempotent: boolean;
+    realtimeOutboxEvents?: OutboxEventRecord[];
+  }> {
     const key = params.idempotencyKey ?? params.dto.idempotencyKey ?? null;
 
     try {
@@ -408,6 +447,7 @@ export class MessagesRepository {
         }
 
         const now = new Date();
+        const preview = buildMessagePreview(MessageType.TEMPLATE, {}, template.name);
         const conversation = await tx.conversation.upsert({
           where: {
             tenantId_phoneNumberId_contactId: {
@@ -416,12 +456,18 @@ export class MessagesRepository {
               contactId: contact.id,
             },
           },
-          update: { lastMessageAt: now },
+          update: {
+            lastMessageAt: now,
+            lastMessagePreview: preview,
+            status: ConversationStatus.OPEN,
+            closedAt: null,
+          },
           create: {
             tenantId: params.tenantId,
             phoneNumberId: phone.id,
             contactId: contact.id,
             lastMessageAt: now,
+            lastMessagePreview: preview,
           },
           select: { id: true },
         });
@@ -490,7 +536,25 @@ export class MessagesRepository {
           },
         });
 
-        return { message: mapMessageDto(created), idempotent: false };
+        const messageDto = mapMessageDto(created);
+        const realtimeOutboxEvents: OutboxEventRecord[] = [
+          await tx.outboxEvent.create({
+            data: buildOutboxCreateInput(params.tenantId, 'message.created', messageDto.id, {
+              conversationId: conversation.id,
+              message: messageDto,
+            }),
+          }),
+          await tx.outboxEvent.create({
+            data: buildOutboxCreateInput(params.tenantId, 'conversation.updated', conversation.id, {
+              conversationId: conversation.id,
+              lastMessagePreview: preview,
+              lastMessageAt: now.toISOString(),
+              status: 'OPEN',
+            }),
+          }),
+        ];
+
+        return { message: messageDto, idempotent: false, realtimeOutboxEvents };
       });
     } catch (error) {
       if (key && isUniqueConstraintError(error)) {

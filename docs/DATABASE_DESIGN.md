@@ -176,3 +176,11 @@ Migration `20261203100000_phase8_core_messaging_engine` extends:
 - `MessageStatus`: added `PROCESSING` and `CANCELLED`.
 - `messages`: added `waba_id`, `phone_number_id`, `contact_id`, `purpose`, `template_id`, `template_name`, `template_language`, `idempotency_key`, `failure_code`, `failure_message`, `attempt_count`, `processing_started_at`, `dispatched_at`, `delivered_at`, `read_at`, `failed_at`, `cancelled_at`, composite FKs `(tenant_id, waba_id)`, `(tenant_id, phone_number_id)`, `(tenant_id, contact_id)`, `(tenant_id, template_id)`, and unique `(tenant_id, idempotency_key)`.
 - `message_events`: added `previous_status`, `source`, `provider_timestamp`, `created_at`, unique `(tenant_id, provider_event_id)`, and `REVOKE UPDATE, DELETE ON TABLE "message_events" FROM app_user`.
+
+## Phase 9 Additions: Shared Inbox & Realtime
+
+Migration `20261203160000_phase9_shared_inbox_realtime` extends `conversations` with:
+
+- `unread_count` (`INTEGER NOT NULL DEFAULT 0`), `last_message_preview` (`VARCHAR(240)`), and `closed_at` (`TIMESTAMPTZ(6)`).
+- Composite indexes `(tenant_id, assigned_user_id, status, last_message_at DESC)` and `(tenant_id, unread_count)` for fast inbox filtering.
+- Reuses existing `outbox_events` (RLS-protected) for transactional post-commit realtime event publication.
