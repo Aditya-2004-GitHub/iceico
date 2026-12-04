@@ -301,3 +301,68 @@ export interface RealtimeEventEnvelope<T = Record<string, unknown>> {
   occurredAt: string;
   payload: T;
 }
+
+export type CampaignTypeDto = 'BROADCAST' | 'SCHEDULED';
+
+export type CampaignStatusDto =
+  'DRAFT' | 'SCHEDULED' | 'QUEUED' | 'RUNNING' | 'PAUSED' | 'COMPLETED' | 'CANCELLED' | 'FAILED';
+
+export type CampaignRecipientStatusDto =
+  | 'PENDING'
+  | 'QUEUED'
+  | 'PROCESSING'
+  | 'SENT'
+  | 'DELIVERED'
+  | 'READ'
+  | 'FAILED'
+  | 'SKIPPED'
+  | 'UNKNOWN'
+  | 'CANCELLED';
+
+export interface CampaignDto {
+  id: string;
+  tenantId: string;
+  name: string;
+  description: string | null;
+  status: CampaignStatusDto;
+  campaignType: CampaignTypeDto;
+  templateId: string | null;
+  templateName: string | null;
+  templateLanguage: string | null;
+  config: Record<string, unknown>;
+  scheduledAt: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+  cancelledAt: string | null;
+  createdByUserId: string | null;
+  updatedByUserId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CampaignRecipientDto {
+  id: string;
+  tenantId: string;
+  campaignId: string;
+  contactId: string;
+  contactName: string | null;
+  contactPhoneE164: string;
+  contactConsentStatus: ContactConsentStatus;
+  status: CampaignRecipientStatusDto;
+  messageId: string | null;
+  errorCode: string | null;
+  failureMessage: string | null;
+  queuedAt: string | null;
+  sentAt: string | null;
+  deliveredAt: string | null;
+  readAt: string | null;
+  failedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CampaignStatsDto {
+  campaignId: string;
+  totalRecipients: number;
+  byStatus: Record<CampaignRecipientStatusDto, number>;
+}

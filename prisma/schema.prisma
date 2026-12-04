@@ -97,24 +97,34 @@ enum MessageStatus {
   UNKNOWN
 }
 
+enum CampaignType {
+  BROADCAST
+  SCHEDULED
+}
+
 enum CampaignStatus {
   DRAFT
   SCHEDULED
+  QUEUED
   RUNNING
   PAUSED
   COMPLETED
-  CANCELED
+  CANCELED // Deprecated legacy value; canonical API status is CANCELLED
+  CANCELLED
   FAILED
 }
 
 enum CampaignRecipientStatus {
   PENDING
   QUEUED
+  PROCESSING
   SENT
   DELIVERED
   READ
   FAILED
   SKIPPED
+  UNKNOWN
+  CANCELLED
 }
 
 enum WebhookDeliveryStatus {
@@ -217,7 +227,8 @@ model TenantMembership {
   user                  User           @relation(fields: [userId], references: [id], onDelete: Cascade)
   role                  Role           @relation(fields: [roleId], references: [id], onDelete: Restrict)
   assignedConversations Conversation[]
-  createdCampaigns      Campaign[]
+  createdCampaigns      Campaign[]     @relation("CampaignCreatedBy")
+  updatedCampaigns      Campaign[]     @relation("CampaignUpdatedBy")
 
   @@unique([tenantId, userId])
   @@unique([tenantId, id])
@@ -587,33 +598,48 @@ model Campaign {
   id              String         @id @default(uuid()) @db.Uuid
   tenantId        String         @map("tenant_id") @db.Uuid
   name            String         @db.VarChar(160)
-  templateId      String         @map("template_id") @db.Uuid
+  description     String?        @db.VarChar(500)
   status          CampaignStatus @default(DRAFT)
+  campaignType    CampaignType   @default(BROADCAST) @map("campaign_type")
+  templateId      String?        @map("template_id") @db.Uuid
+  configJson      Json           @default("{}") @map("config_json") @db.JsonB
   scheduledAt     DateTime?      @map("scheduled_at") @db.Timestamptz(6)
+  startedAt       DateTime?      @map("started_at") @db.Timestamptz(6)
+  completedAt     DateTime?      @map("completed_at") @db.Timestamptz(6)
+  cancelledAt     DateTime?      @map("cancelled_at") @db.Timestamptz(6)
   createdByUserId String?        @map("created_by_user_id") @db.Uuid
+  updatedByUserId String?        @map("updated_by_user_id") @db.Uuid
   createdAt       DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt       DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   tenant     Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  template   MessageTemplate     @relation(fields: [tenantId, templateId], references: [tenantId, id], onDelete: Restrict)
-  createdBy  TenantMembership?   @relation(fields: [tenantId, createdByUserId], references: [tenantId, userId], onDelete: Restrict)
+  template   MessageTemplate?    @relation(fields: [tenantId, templateId], references: [tenantId, id], onDelete: Restrict)
+  createdBy  TenantMembership?   @relation("CampaignCreatedBy", fields: [tenantId, createdByUserId], references: [tenantId, userId], onDelete: Restrict)
+  updatedBy  TenantMembership?   @relation("CampaignUpdatedBy", fields: [tenantId, updatedByUserId], references: [tenantId, userId], onDelete: Restrict)
   recipients CampaignRecipient[]
 
   @@unique([tenantId, id])
   @@index([tenantId, status, scheduledAt])
+  @@index([tenantId, createdAt(sort: Desc)])
   @@map("campaigns")
 }
 
 model CampaignRecipient {
-  id         String                  @id @default(uuid()) @db.Uuid
-  tenantId   String                  @map("tenant_id") @db.Uuid
-  campaignId String                  @map("campaign_id") @db.Uuid
-  contactId  String                  @map("contact_id") @db.Uuid
-  status     CampaignRecipientStatus @default(PENDING)
-  messageId  String?                 @map("message_id") @db.Uuid
-  errorCode  String?                 @map("error_code") @db.VarChar(64)
-  createdAt  DateTime                @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt  DateTime                @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id             String                  @id @default(uuid()) @db.Uuid
+  tenantId       String                  @map("tenant_id") @db.Uuid
+  campaignId     String                  @map("campaign_id") @db.Uuid
+  contactId      String                  @map("contact_id") @db.Uuid
+  status         CampaignRecipientStatus @default(PENDING)
+  messageId      String?                 @map("message_id") @db.Uuid
+  errorCode      String?                 @map("error_code") @db.VarChar(64)
+  failureMessage String?                 @map("failure_message") @db.VarChar(500)
+  queuedAt       DateTime?               @map("queued_at") @db.Timestamptz(6)
+  sentAt         DateTime?               @map("sent_at") @db.Timestamptz(6)
+  deliveredAt    DateTime?               @map("delivered_at") @db.Timestamptz(6)
+  readAt         DateTime?               @map("read_at") @db.Timestamptz(6)
+  failedAt       DateTime?               @map("failed_at") @db.Timestamptz(6)
+  createdAt      DateTime                @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime                @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   tenant   Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   campaign Campaign @relation(fields: [tenantId, campaignId], references: [tenantId, id], onDelete: Cascade)

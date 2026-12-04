@@ -1198,4 +1198,87 @@ describe('PostgreSQL Row-Level Security (RLS), Privileged Roles & Concurrency In
     );
     expect(bMessages).toHaveLength(0);
   });
+
+  it('enforces RLS, cross-tenant FK isolation, and recipient uniqueness on campaigns and campaign_recipients', async () => {
+    const plan = await adminDb.client.plan.findUniqueOrThrow({ where: { code: 'starter' } });
+    const [tenantA, tenantB] = await Promise.all([
+      adminDb.client.tenant.create({
+        data: { name: `Camp RLS A ${suffix}`, slug: `crls-a-${suffix}`, planId: plan.id },
+      }),
+      adminDb.client.tenant.create({
+        data: { name: `Camp RLS B ${suffix}`, slug: `crls-b-${suffix}`, planId: plan.id },
+      }),
+    ]);
+    createdTenantIds.push(tenantA.id, tenantB.id);
+
+    const contactA = await adminDb.client.contact.create({
+      data: { tenantId: tenantA.id, phoneE164: '+919820000001', name: 'Camp A Contact' },
+    });
+    const contactB = await adminDb.client.contact.create({
+      data: { tenantId: tenantB.id, phoneE164: '+919820000002', name: 'Camp B Contact' },
+    });
+
+    const campA = await appDb.withTenantContext(tenantA.id, (tx) =>
+      tx.campaign.create({
+        data: {
+          tenantId: tenantA.id,
+          name: 'Tenant A Draft Campaign',
+          description: 'RLS test campaign',
+        },
+      }),
+    );
+
+    // Without tenant context, app_user sees 0 campaigns
+    expect(await appDb.client.campaign.findMany({ where: { id: campA.id } })).toHaveLength(0);
+
+    // Tenant B cannot see or mutate Tenant A's campaign
+    expect(
+      await appDb.withTenantContext(tenantB.id, (tx) =>
+        tx.campaign.findMany({ where: { id: campA.id } }),
+      ),
+    ).toHaveLength(0);
+
+    // Tenant A cannot attach Tenant B's contact to Tenant A's campaign (composite FK + RLS)
+    await expect(
+      appDb.withTenantContext(tenantA.id, (tx) =>
+        tx.campaignRecipient.create({
+          data: {
+            tenantId: tenantA.id,
+            campaignId: campA.id,
+            contactId: contactB.id,
+          },
+        }),
+      ),
+    ).rejects.toThrow();
+
+    // Tenant A can add contactA once, and duplicate (campaignId, contactId) is rejected
+    await appDb.withTenantContext(tenantA.id, (tx) =>
+      tx.campaignRecipient.create({
+        data: {
+          tenantId: tenantA.id,
+          campaignId: campA.id,
+          contactId: contactA.id,
+        },
+      }),
+    );
+
+    await expect(
+      appDb.withTenantContext(tenantA.id, (tx) =>
+        tx.campaignRecipient.create({
+          data: {
+            tenantId: tenantA.id,
+            campaignId: campA.id,
+            contactId: contactA.id,
+          },
+        }),
+      ),
+    ).rejects.toThrow();
+
+    // Tenant B cannot see Tenant A's campaign recipients
+    expect(
+      await appDb.withTenantContext(tenantB.id, (tx) =>
+        tx.campaignRecipient.findMany({ where: { campaignId: campA.id } }),
+      ),
+    ).toHaveLength(0);
+  });
 });

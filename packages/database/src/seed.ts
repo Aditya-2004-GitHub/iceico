@@ -44,6 +44,8 @@ export async function runSeed(prisma: PrismaClient): Promise<void> {
       { key: 'contacts:write', description: 'Create, update, and import tenant contacts' },
       { key: 'messages:send', description: 'Send WhatsApp messages and templates' },
       { key: 'templates:read', description: 'View synced WhatsApp message templates' },
+      { key: 'campaigns:read', description: 'View tenant campaigns, recipients, and statistics' },
+      { key: 'campaigns:write', description: 'Create, update, and delete draft campaigns' },
     ];
 
     const permissions = new Map<string, string>();
@@ -84,6 +86,8 @@ export async function runSeed(prisma: PrismaClient): Promise<void> {
       'contacts:write',
       'messages:send',
       'templates:read',
+      'campaigns:read',
+      'campaigns:write',
     ]);
     await ensureSystemRole('Agent', ['contacts:read', 'messages:send', 'templates:read']);
 
