@@ -21,6 +21,7 @@ import type {
 } from '../infrastructure/mail/mail.adapter.js';
 import { hashPassword } from '../modules/auth/auth.crypto.js';
 import { MetaGraphClient } from '../modules/meta/meta.client.js';
+import { decryptMetaCredential, encryptMetaCredential } from '../modules/meta/meta.credentials.js';
 
 if (
   !process.env['DATABASE_URL'] ||
@@ -807,5 +808,50 @@ describe('Meta Embedded Signup, Tenant Isolation & Webhook Integration', () => {
       .set('X-Hub-Signature-256', rdSig)
       .send(redisDownPayload);
     expect(noDbRes.status).toBe(503);
+  });
+
+  it('persists and decrypts 282-character encrypted Meta access tokens (>255 chars) and shorter credentials in credential_ref', async () => {
+    const encryptionSecret = env.META_TOKEN_ENCRYPTION_KEY ?? env.ACCESS_TOKEN_SECRET;
+    const realisticToken = `EAA${'A'.repeat(279)}`;
+    const shortToken = 'EAA_short_tok';
+    expect(realisticToken.length).toBe(282);
+
+    const encryptedLong = encryptMetaCredential(realisticToken, encryptionSecret);
+    const encryptedShort = encryptMetaCredential(shortToken, encryptionSecret);
+    expect(encryptedLong.length).toBeGreaterThan(255);
+    expect(encryptedShort.length).toBeLessThan(255);
+
+    const wabaLong = await appDb.withTenantContext(tenantAId, (tx) =>
+      tx.whatsappBusinessAccount.create({
+        data: {
+          tenantId: tenantAId,
+          metaWabaId: `waba_long_${suffix}`,
+          displayName: 'Long Credential WABA',
+          credentialRef: encryptedLong,
+        },
+      }),
+    );
+
+    const wabaShort = await appDb.withTenantContext(tenantAId, (tx) =>
+      tx.whatsappBusinessAccount.create({
+        data: {
+          tenantId: tenantAId,
+          metaWabaId: `waba_short_${suffix}`,
+          displayName: 'Short Credential WABA',
+          credentialRef: encryptedShort,
+        },
+      }),
+    );
+
+    const fetchedLong = await appDb.withTenantContext(tenantAId, (tx) =>
+      tx.whatsappBusinessAccount.findUniqueOrThrow({ where: { id: wabaLong.id } }),
+    );
+    const fetchedShort = await appDb.withTenantContext(tenantAId, (tx) =>
+      tx.whatsappBusinessAccount.findUniqueOrThrow({ where: { id: wabaShort.id } }),
+    );
+
+    expect(fetchedLong.credentialRef).toBe(encryptedLong);
+    expect(decryptMetaCredential(fetchedLong.credentialRef, encryptionSecret)).toBe(realisticToken);
+    expect(decryptMetaCredential(fetchedShort.credentialRef, encryptionSecret)).toBe(shortToken);
   });
 });

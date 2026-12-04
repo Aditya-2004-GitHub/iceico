@@ -203,4 +203,34 @@ describe('PostgreSQL & Prisma Database Integration', () => {
     expect(firstCount).toBe(2);
     expect(secondCount).toBe(2);
   });
+
+  it('persists credential_ref values longer than 255 characters in whatsapp_business_accounts', async () => {
+    const plan = await db.client.plan.findUniqueOrThrow({ where: { code: 'starter' } });
+    const tenant = await db.client.tenant.create({
+      data: {
+        name: `Long Cred Tenant ${runSuffix}`,
+        slug: `long-cred-${runSuffix}`,
+        planId: plan.id,
+      },
+    });
+    createdTenantIds.push(tenant.id);
+
+    const longCredentialRef = `enc:v1:${'a'.repeat(16)}.${'b'.repeat(22)}.${'c'.repeat(390)}`;
+    expect(longCredentialRef.length).toBeGreaterThan(255);
+
+    const waba = await db.client.whatsappBusinessAccount.create({
+      data: {
+        tenantId: tenant.id,
+        metaWabaId: `waba_text_${runSuffix}`,
+        displayName: 'Text Credential WABA',
+        status: WabaStatus.CONNECTED,
+        credentialRef: longCredentialRef,
+      },
+    });
+
+    const fetched = await db.client.whatsappBusinessAccount.findUniqueOrThrow({
+      where: { id: waba.id },
+    });
+    expect(fetched.credentialRef).toBe(longCredentialRef);
+  });
 });

@@ -330,7 +330,7 @@ model WhatsappBusinessAccount {
   metaWabaId    String     @unique @map("meta_waba_id") @db.VarChar(64)
   displayName   String     @map("display_name") @db.VarChar(160)
   status        WabaStatus @default(PENDING)
-  credentialRef String?    @map("credential_ref") @db.VarChar(255)
+  credentialRef String?    @map("credential_ref") @db.Text
   metadataJson  Json       @default("{}") @map("metadata_json") @db.JsonB
   createdAt     DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt     DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
