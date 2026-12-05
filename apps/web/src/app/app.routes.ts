@@ -98,6 +98,34 @@ export const routes: Routes = [
           ),
       },
       {
+        path: 'campaigns',
+        loadComponent: () =>
+          import('./features/campaigns/campaigns-list.component').then(
+            (m) => m.CampaignsListComponent,
+          ),
+      },
+      {
+        path: 'campaigns/new',
+        loadComponent: () =>
+          import('./features/campaigns/campaign-wizard.component').then(
+            (m) => m.CampaignWizardComponent,
+          ),
+      },
+      {
+        path: 'campaigns/:campaignId/edit',
+        loadComponent: () =>
+          import('./features/campaigns/campaign-wizard.component').then(
+            (m) => m.CampaignWizardComponent,
+          ),
+      },
+      {
+        path: 'campaigns/:campaignId',
+        loadComponent: () =>
+          import('./features/campaigns/campaign-detail.component').then(
+            (m) => m.CampaignDetailComponent,
+          ),
+      },
+      {
         path: 'meta-setup',
         loadComponent: () =>
           import('./features/meta-setup/meta-setup.component').then((m) => m.MetaSetupComponent),

@@ -55,6 +55,16 @@ import { AuthService } from '../../core/services/auth.service';
         <li class="nav-item">
           <a
             class="nav-link text-white"
+            routerLink="/campaigns"
+            routerLinkActive="active bg-success"
+          >
+            <i class="fa-solid fa-bullhorn me-2"></i>
+            Campaigns
+          </a>
+        </li>
+        <li class="nav-item">
+          <a
+            class="nav-link text-white"
             routerLink="/templates"
             routerLinkActive="active bg-success"
           >
