@@ -89,9 +89,14 @@ export const audienceSelectionSchema = z.object({
   batchSize: z.coerce.number().int().min(10).max(500).default(100),
 });
 
+export const dispatchCampaignSchema = z.object({
+  batchSize: z.coerce.number().int().min(10).max(500).default(100),
+});
+
 export type CreateCampaignDto = z.infer<typeof createCampaignSchema>;
 export type UpdateCampaignDto = z.infer<typeof updateCampaignSchema>;
 export type ListCampaignsQueryDto = z.infer<typeof listCampaignsQuerySchema>;
 export type ListCampaignRecipientsQueryDto = z.infer<typeof listCampaignRecipientsQuerySchema>;
 export type ListCampaignExclusionsQueryDto = z.infer<typeof listCampaignExclusionsQuerySchema>;
 export type AudienceSelectionDto = z.infer<typeof audienceSelectionSchema>;
+export type DispatchCampaignDto = z.infer<typeof dispatchCampaignSchema>;

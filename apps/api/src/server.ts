@@ -10,8 +10,11 @@ import {
 } from './modules/meta/meta.webhook-ingestor.js';
 import { createBullMqOutboundDispatcher } from './modules/messages/messages.dispatcher.js';
 import { MessagesRepository } from './modules/messages/messages.repository.js';
+import { createBullMqCampaignDispatchDispatcher } from './modules/campaigns/campaigns.dispatcher.js';
+import { CampaignsRepository } from './modules/campaigns/campaigns.repository.js';
 import type { RealtimeEventPublisher } from './realtime/realtime.events.js';
 import { createRealtimeGateway, type RealtimeGateway } from './realtime/socket.server.js';
+import { runTenantRecoverySweep } from './recovery.js';
 
 async function bootstrap(): Promise<void> {
   const env = parseApiEnv();
@@ -49,6 +52,9 @@ async function bootstrap(): Promise<void> {
   const outboundMessageQueue = env.REDIS_URL
     ? createBullMqOutboundDispatcher(env.REDIS_URL, logger)
     : undefined;
+  const campaignDispatchQueue = env.REDIS_URL
+    ? createBullMqCampaignDispatchDispatcher(env.REDIS_URL, logger)
+    : undefined;
 
   let realtimeGateway: RealtimeGateway | null = null;
   const realtimePublisher: RealtimeEventPublisher = {
@@ -66,6 +72,7 @@ async function bootstrap(): Promise<void> {
     ingestDb,
     metaWebhookDispatcher: metaWebhookQueue?.dispatcher,
     outboundMessageDispatcher: outboundMessageQueue?.dispatcher,
+    campaignDispatchDispatcher: campaignDispatchQueue?.dispatcher,
     realtimePublisher,
     readinessChecker: {
       checkPostgres: () => db.checkHealth(),
@@ -93,8 +100,9 @@ async function bootstrap(): Promise<void> {
     ? new MetaWebhookIngestionService(ingestDb, metaWebhookQueue.dispatcher, logger)
     : null;
   const messagesRecoveryRepo = outboundMessageQueue ? new MessagesRepository(db) : null;
+  const campaignsRecoveryRepo = campaignDispatchQueue ? new CampaignsRepository(db) : null;
   const recoveryTimer =
-    (recoveryService || messagesRecoveryRepo) && env.NODE_ENV !== 'test'
+    (recoveryService || messagesRecoveryRepo || campaignsRecoveryRepo) && env.NODE_ENV !== 'test'
       ? setInterval(() => {
           if (recoveryInFlight) return;
           recoveryInFlight = true;
@@ -110,35 +118,25 @@ async function bootstrap(): Promise<void> {
                 logger.info(res, 'Automatic webhook dispatch recovery cycle completed');
               }
             }
-            if (messagesRecoveryRepo && outboundMessageQueue) {
-              const activeTenants = await platformAdminDb.client.tenant.findMany({
-                where: { status: 'ACTIVE', deletedAt: null },
-                select: { id: true },
-                take: 200,
-              });
-              for (const t of activeTenants) {
-                const msgRes = await messagesRecoveryRepo.recoverTenantOutboundDispatches(
-                  t.id,
-                  outboundMessageQueue.dispatcher,
-                  logger,
-                  50,
-                );
-                const outboxRecovered = realtimeGateway
-                  ? await realtimeGateway.recoverPendingOutboxEvents(t.id, 100)
-                  : 0;
-                if (
-                  msgRes.recovered > 0 ||
-                  msgRes.staleReclaimed > 0 ||
-                  msgRes.failed > 0 ||
-                  outboxRecovered > 0
-                ) {
-                  logger.info(
-                    { tenantId: t.id, ...msgRes, outboxRecovered },
-                    'Automatic outbound & outbox recovery cycle completed',
-                  );
-                }
-              }
-            }
+            await runTenantRecoverySweep({
+              platformAdminDb,
+              logger,
+              outbound:
+                messagesRecoveryRepo && outboundMessageQueue
+                  ? {
+                      repo: messagesRecoveryRepo,
+                      dispatcher: outboundMessageQueue.dispatcher,
+                    }
+                  : null,
+              campaigns:
+                campaignsRecoveryRepo && campaignDispatchQueue
+                  ? {
+                      repo: campaignsRecoveryRepo,
+                      dispatcher: campaignDispatchQueue.dispatcher,
+                    }
+                  : null,
+              realtime: realtimeGateway,
+            });
           })()
             .catch((err) => {
               logger.warn(
@@ -179,6 +177,7 @@ async function bootstrap(): Promise<void> {
         ingestDb.disconnect(),
         metaWebhookQueue?.close() ?? Promise.resolve(),
         outboundMessageQueue?.close() ?? Promise.resolve(),
+        campaignDispatchQueue?.close() ?? Promise.resolve(),
       ])
         .then(() => {
           logger.info('HTTP server and databases closed cleanly');

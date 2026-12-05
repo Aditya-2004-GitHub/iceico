@@ -4,6 +4,7 @@ import type { CampaignsService } from './campaigns.service.js';
 import type {
   AudienceSelectionDto,
   CreateCampaignDto,
+  DispatchCampaignDto,
   ListCampaignExclusionsQueryDto,
   ListCampaignRecipientsQueryDto,
   ListCampaignsQueryDto,
@@ -153,6 +154,22 @@ export class CampaignsController {
         req.validatedQuery as ListCampaignExclusionsQueryDto,
       );
       res.status(200).json(buildSuccessResponse(data, String(res.locals.requestId ?? 'unknown')));
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  dispatchCampaign = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const body = (req.body as DispatchCampaignDto | undefined) ?? { batchSize: 100 };
+      const data = await this.service.dispatchCampaign(
+        req.tenant!.tenantId,
+        req.auth!.userId,
+        String(req.params.campaignId),
+        body.batchSize,
+        req.ip,
+      );
+      res.status(202).json(buildSuccessResponse(data, String(res.locals.requestId ?? 'unknown')));
     } catch (error) {
       next(error);
     }

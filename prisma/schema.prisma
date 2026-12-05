@@ -629,6 +629,13 @@ model Campaign {
   startedAt       DateTime?      @map("started_at") @db.Timestamptz(6)
   completedAt     DateTime?      @map("completed_at") @db.Timestamptz(6)
   cancelledAt     DateTime?      @map("cancelled_at") @db.Timestamptz(6)
+  pausedAt               DateTime?      @map("paused_at") @db.Timestamptz(6)
+  dispatchOwnerId        String?        @map("dispatch_owner_id") @db.Uuid
+  dispatchGeneration     Int            @default(0) @map("dispatch_generation")
+  dispatchLeaseExpiresAt DateTime?      @map("dispatch_lease_expires_at") @db.Timestamptz(6)
+  dispatchEnqueuedAt     DateTime?      @map("dispatch_enqueued_at") @db.Timestamptz(6)
+  dispatchPreparedAt     DateTime?      @map("dispatch_prepared_at") @db.Timestamptz(6)
+  dispatchError          String?        @map("dispatch_error") @db.VarChar(500)
   createdByUserId String?        @map("created_by_user_id") @db.Uuid
   updatedByUserId String?        @map("updated_by_user_id") @db.Uuid
   createdAt       DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
@@ -644,6 +651,7 @@ model Campaign {
   @@unique([tenantId, id])
   @@index([tenantId, status, scheduledAt])
   @@index([tenantId, createdAt(sort: Desc)])
+  @@index([status, dispatchLeaseExpiresAt])
   @@map("campaigns")
 }
 
@@ -672,7 +680,9 @@ model CampaignRecipient {
   message  Message? @relation(fields: [tenantId, messageId], references: [tenantId, id], onDelete: Restrict)
 
   @@unique([campaignId, contactId])
+  @@unique([tenantId, messageId])
   @@index([tenantId, campaignId, status])
+  @@index([tenantId, campaignId, status, id])
   @@map("campaign_recipients")
 }
 

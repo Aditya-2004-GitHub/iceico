@@ -10,6 +10,8 @@ import {
   validateParams,
   validateQuery,
 } from '../../common/middleware/validate.middleware.js';
+import type { AppLogger } from '../../common/logger/logger.js';
+import type { CampaignDispatchDispatcher } from './campaigns.dispatcher.js';
 import { CampaignsRepository } from './campaigns.repository.js';
 import { CampaignsService } from './campaigns.service.js';
 import { CampaignsController } from './campaigns.controller.js';
@@ -17,6 +19,7 @@ import {
   audienceSelectionSchema,
   campaignIdParamSchema,
   createCampaignSchema,
+  dispatchCampaignSchema,
   listCampaignExclusionsQuerySchema,
   listCampaignRecipientsQuerySchema,
   listCampaignsQuerySchema,
@@ -27,13 +30,15 @@ export function createCampaignsRouter(
   prisma: PrismaClient,
   env: ApiEnv,
   db: DatabaseService,
+  campaignDispatchDispatcher?: CampaignDispatchDispatcher,
+  logger?: AppLogger,
 ): Router {
   const router = Router();
   const requireAuth = createRequireAuthMiddleware(prisma, env);
   const requireTenant = createRequireTenantMiddleware(db);
 
   const repository = new CampaignsRepository(db);
-  const service = new CampaignsService(repository);
+  const service = new CampaignsService(repository, campaignDispatchDispatcher, logger);
   const controller = new CampaignsController(service);
 
   router.use(requireAuth, requireTenant);
@@ -123,6 +128,15 @@ export function createCampaignsRouter(
     validateParams(campaignIdParamSchema),
     validateQuery(listCampaignExclusionsQuerySchema),
     controller.listExclusions,
+  );
+
+  router.post(
+    '/:campaignId/dispatch',
+    requirePermission('campaigns:write'),
+    requireCsrf,
+    validateParams(campaignIdParamSchema),
+    validateBody(dispatchCampaignSchema),
+    controller.dispatchCampaign,
   );
 
   return router;

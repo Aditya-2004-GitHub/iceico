@@ -1,4 +1,6 @@
+import type { CampaignDispatchDispatcher } from './campaigns.dispatcher.js';
 import type { CampaignsRepository } from './campaigns.repository.js';
+import type { AppLogger } from '../../common/logger/logger.js';
 import type {
   AudienceSelectionDto,
   CreateCampaignDto,
@@ -9,7 +11,11 @@ import type {
 } from './campaigns.schema.js';
 
 export class CampaignsService {
-  constructor(private readonly repository: CampaignsRepository) {}
+  constructor(
+    private readonly repository: CampaignsRepository,
+    private readonly dispatcher?: CampaignDispatchDispatcher,
+    private readonly logger?: AppLogger,
+  ) {}
 
   async createCampaign(tenantId: string, actorUserId: string, dto: CreateCampaignDto, ip?: string) {
     return this.repository.createCampaign(tenantId, actorUserId, dto, ip);
@@ -73,5 +79,71 @@ export class CampaignsService {
     query: ListCampaignExclusionsQueryDto,
   ) {
     return this.repository.listCampaignExclusions(tenantId, campaignId, query);
+  }
+
+  async dispatchCampaign(
+    tenantId: string,
+    actorUserId: string,
+    campaignId: string,
+    batchSize = 100,
+    ip?: string,
+  ) {
+    const result = await this.repository.requestCampaignDispatch(
+      tenantId,
+      actorUserId,
+      campaignId,
+      ip,
+    );
+    if (
+      result.alreadyDispatched &&
+      (result.dispatchPreparedAt !== null || result.dispatchEnqueuedAt !== null)
+    ) {
+      return {
+        campaign: result.campaign,
+        enqueued: result.dispatchEnqueuedAt !== null,
+        alreadyDispatched: true,
+      };
+    }
+    if (!this.dispatcher) {
+      return {
+        campaign: result.campaign,
+        enqueued: false,
+        alreadyDispatched: result.alreadyDispatched,
+      };
+    }
+
+    try {
+      await this.dispatcher.enqueue({
+        campaignId: result.campaign.id,
+        tenantId,
+        dispatchGeneration: result.dispatchGeneration,
+        batchSize,
+        trigger: 'manual',
+      });
+      await this.repository.markDispatchEnqueued(
+        tenantId,
+        result.campaign.id,
+        result.dispatchGeneration,
+      );
+      return {
+        campaign: result.campaign,
+        enqueued: true,
+        alreadyDispatched: result.alreadyDispatched,
+      };
+    } catch (err) {
+      this.logger?.warn(
+        {
+          tenantId,
+          campaignId: result.campaign.id,
+          errName: err instanceof Error ? err.name : 'UnknownError',
+        },
+        'Campaign dispatch persisted as QUEUED; BullMQ enqueue failed and awaits recovery sweep',
+      );
+      return {
+        campaign: result.campaign,
+        enqueued: false,
+        alreadyDispatched: result.alreadyDispatched,
+      };
+    }
   }
 }

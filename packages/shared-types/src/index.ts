@@ -390,6 +390,9 @@ export interface CampaignDto {
   startedAt: string | null;
   completedAt: string | null;
   cancelledAt: string | null;
+  dispatchGeneration?: number;
+  dispatchPreparedAt?: string | null;
+  dispatchError?: string | null;
   createdByUserId: string | null;
   updatedByUserId: string | null;
   createdAt: string;
@@ -431,4 +434,19 @@ export interface CampaignStatsDto {
   campaignId: string;
   totalRecipients: number;
   byStatus: Record<CampaignRecipientStatusDto, number>;
+}
+
+export interface CampaignDispatchJobPayload {
+  campaignId: string;
+  tenantId: string;
+  dispatchGeneration: number;
+  cursorId?: string | null;
+  batchSize?: number;
+  trigger?: 'manual' | 'continuation' | 'recovery';
+}
+
+export interface CampaignDispatchResultDto {
+  campaign: CampaignDto;
+  enqueued: boolean;
+  alreadyDispatched: boolean;
 }

@@ -11,6 +11,7 @@ import {
   registerOutboundMessageWorker,
   type TenantRateLimiter,
 } from './queues/outbound-message.queue.js';
+import { registerCampaignDispatchWorker } from './queues/campaign-dispatch.queue.js';
 import { createRedisWorkerRealtimePublisher } from './realtime/outbox-publisher.js';
 
 async function bootstrap(): Promise<void> {
@@ -79,6 +80,12 @@ async function bootstrap(): Promise<void> {
     tenantRateLimiter,
     realtimePublisher,
   );
+  const campaignDispatch = registerCampaignDispatchWorker(
+    redis as unknown as ConnectionOptions,
+    db,
+    env.WORKER_CONCURRENCY,
+    logger,
+  );
 
   let shuttingDown = false;
   const shutdown = async (signal: string): Promise<void> => {
@@ -99,7 +106,9 @@ async function bootstrap(): Promise<void> {
         bootstrapWorker.close(),
         metaWebhookWorker.close(),
         outboundMessageWorker.close(),
+        campaignDispatch.worker.close(),
       ]);
+      await campaignDispatch.closeQueue();
       await redis.quit();
       await db.disconnect();
       logger.info('Worker shut down cleanly');

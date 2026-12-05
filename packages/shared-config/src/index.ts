@@ -10,6 +10,7 @@ export const QUEUE_NAMES = {
   BOOTSTRAP_HEALTH: 'bootstrap-health',
   META_WEBHOOK_EVENTS: 'meta-webhook-events',
   OUTBOUND_MESSAGES: 'outbound-messages',
+  CAMPAIGN_DISPATCH: 'campaign-dispatch',
 } as const;
 
 export const REALTIME_PUBSUB_CHANNEL = 'whatsapp_saas:realtime_events' as const;

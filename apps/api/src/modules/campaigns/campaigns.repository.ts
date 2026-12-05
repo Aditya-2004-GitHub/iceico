@@ -26,7 +26,12 @@ import type {
   CampaignTypeDto,
   CursorPaginatedResultDto,
 } from '@whatsapp-saas/shared-types';
-import { ConflictError, NotFoundError, ValidationError } from '../../common/errors/app-error.js';
+import {
+  AppError,
+  ConflictError,
+  NotFoundError,
+  ValidationError,
+} from '../../common/errors/app-error.js';
 import type {
   AudienceSelectionDto,
   CreateCampaignDto,
@@ -115,6 +120,9 @@ function toCampaignDto(row: CampaignRow): CampaignDto {
     startedAt: row.startedAt ? row.startedAt.toISOString() : null,
     completedAt: row.completedAt ? row.completedAt.toISOString() : null,
     cancelledAt: row.cancelledAt ? row.cancelledAt.toISOString() : null,
+    dispatchGeneration: row.dispatchGeneration,
+    dispatchPreparedAt: row.dispatchPreparedAt ? row.dispatchPreparedAt.toISOString() : null,
+    dispatchError: row.dispatchError,
     createdByUserId: row.createdByUserId,
     updatedByUserId: row.updatedByUserId,
     createdAt: row.createdAt.toISOString(),
@@ -1264,5 +1272,327 @@ export class CampaignsRepository {
         hasMore,
       };
     });
+  }
+
+  private validateTemplateCompatibilityForDispatch(
+    componentsJson: Prisma.JsonValue,
+    configJson: Prisma.JsonValue,
+  ): void {
+    const components = Array.isArray(componentsJson) ? componentsJson : [];
+    const config = toRecord(configJson);
+    const rawVars = config['templateVariables'];
+    const templateVariables =
+      typeof rawVars === 'object' && rawVars !== null && !Array.isArray(rawVars)
+        ? (rawVars as Record<string, unknown>)
+        : {};
+    const requiredIndices = new Set<number>();
+
+    for (const raw of components) {
+      if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) continue;
+      const comp = raw as Record<string, unknown>;
+      const type = typeof comp['type'] === 'string' ? comp['type'].toUpperCase() : '';
+
+      if (type === 'HEADER') {
+        const format = typeof comp['format'] === 'string' ? comp['format'].toUpperCase() : 'TEXT';
+        if (format !== 'TEXT') {
+          throw new AppError(
+            422,
+            'UNPROCESSABLE_ENTITY',
+            `Template header format ${format} is not supported for campaign dispatch yet`,
+          );
+        }
+        const text = typeof comp['text'] === 'string' ? comp['text'] : '';
+        for (const m of text.matchAll(/\{\{(\d+)\}\}/g)) {
+          requiredIndices.add(Number(m[1]));
+        }
+      } else if (type === 'BODY') {
+        const text = typeof comp['text'] === 'string' ? comp['text'] : '';
+        for (const m of text.matchAll(/\{\{(\d+)\}\}/g)) {
+          requiredIndices.add(Number(m[1]));
+        }
+      } else if (type === 'BUTTONS' && Array.isArray(comp['buttons'])) {
+        for (const btn of comp['buttons']) {
+          if (typeof btn !== 'object' || btn === null) continue;
+          const b = btn as Record<string, unknown>;
+          const url = typeof b['url'] === 'string' ? b['url'] : '';
+          if (/\{\{\d+\}\}/.test(url)) {
+            throw new AppError(
+              422,
+              'UNPROCESSABLE_ENTITY',
+              'Templates with dynamic URL button parameters are not supported for campaign dispatch yet',
+            );
+          }
+        }
+      }
+    }
+
+    for (const idx of [...requiredIndices].sort((a, b) => a - b)) {
+      const val = templateVariables[String(idx)];
+      if (typeof val !== 'string' || val.trim().length === 0) {
+        throw new AppError(
+          422,
+          'UNPROCESSABLE_ENTITY',
+          `Template variable {{${idx}}} requires a mapping in campaign config.templateVariables`,
+        );
+      }
+    }
+  }
+
+  async requestCampaignDispatch(
+    tenantId: string,
+    actorUserId: string,
+    campaignId: string,
+    ip?: string,
+  ): Promise<{
+    campaign: CampaignDto;
+    alreadyDispatched: boolean;
+    dispatchGeneration: number;
+    dispatchEnqueuedAt: Date | null;
+    dispatchPreparedAt: Date | null;
+  }> {
+    return this.db.withTenantAndUserContext(tenantId, actorUserId, async (tx) => {
+      await tx.$queryRaw`
+        SELECT id FROM campaigns
+        WHERE id = ${campaignId}::uuid AND tenant_id = ${tenantId}::uuid
+        FOR UPDATE
+      `;
+
+      const existing = await tx.campaign.findFirst({
+        where: { id: campaignId, tenantId },
+        include: {
+          template: {
+            select: { id: true, name: true, language: true, status: true, componentsJson: true },
+          },
+        },
+      });
+      if (!existing) {
+        throw new NotFoundError('Campaign not found');
+      }
+
+      if (existing.status === CampaignStatus.QUEUED || existing.status === CampaignStatus.RUNNING) {
+        return {
+          campaign: toCampaignDto(existing),
+          alreadyDispatched: true,
+          dispatchGeneration: existing.dispatchGeneration,
+          dispatchEnqueuedAt: existing.dispatchEnqueuedAt,
+          dispatchPreparedAt: existing.dispatchPreparedAt,
+        };
+      }
+
+      if (
+        existing.status !== CampaignStatus.DRAFT &&
+        existing.status !== CampaignStatus.SCHEDULED
+      ) {
+        throw new ConflictError(
+          `Campaign in ${normalizeCampaignStatus(existing.status)} status cannot be dispatched`,
+        );
+      }
+
+      if (existing.materializationStatus !== CampaignMaterializationStatus.COMPLETED) {
+        throw new ConflictError('Campaign audience must finish materialization before dispatch');
+      }
+
+      if (!existing.template) {
+        throw new AppError(
+          422,
+          'UNPROCESSABLE_ENTITY',
+          'An APPROVED template is required before campaign dispatch',
+        );
+      }
+      if (existing.template.status !== TemplateStatus.APPROVED) {
+        throw new AppError(
+          422,
+          'UNPROCESSABLE_ENTITY',
+          'Only APPROVED WhatsApp templates can be dispatched',
+        );
+      }
+      this.validateTemplateCompatibilityForDispatch(
+        existing.template.componentsJson,
+        existing.configJson,
+      );
+
+      const nextGeneration = existing.dispatchGeneration + 1;
+      const updated = await tx.campaign.update({
+        where: { id: existing.id },
+        data: {
+          status: CampaignStatus.QUEUED,
+          dispatchGeneration: nextGeneration,
+          dispatchOwnerId: null,
+          dispatchLeaseExpiresAt: null,
+          dispatchEnqueuedAt: null,
+          dispatchPreparedAt: null,
+          dispatchError: null,
+          updatedByUserId: actorUserId,
+        },
+        include: CAMPAIGN_INCLUDE,
+      });
+
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          actorUserId,
+          action: 'campaign.dispatch.requested',
+          resourceType: 'campaign',
+          resourceId: updated.id,
+          ip: ip ?? null,
+          metadataJson: {
+            previousStatus: existing.status,
+            dispatchGeneration: nextGeneration,
+          },
+        },
+      });
+
+      return {
+        campaign: toCampaignDto(updated),
+        alreadyDispatched: false,
+        dispatchGeneration: nextGeneration,
+        dispatchEnqueuedAt: null,
+        dispatchPreparedAt: null,
+      };
+    });
+  }
+
+  async markDispatchEnqueued(
+    tenantId: string,
+    campaignId: string,
+    dispatchGeneration: number,
+  ): Promise<void> {
+    await this.db.withTenantContext(tenantId, async (tx) => {
+      await tx.campaign.updateMany({
+        where: {
+          id: campaignId,
+          tenantId,
+          dispatchGeneration,
+          status: { in: [CampaignStatus.QUEUED, CampaignStatus.RUNNING] },
+        },
+        data: {
+          dispatchEnqueuedAt: new Date(),
+        },
+      });
+    });
+  }
+
+  async recoverTenantCampaignDispatches(
+    tenantId: string,
+    dispatcher: {
+      enqueue: (payload: {
+        campaignId: string;
+        tenantId: string;
+        dispatchGeneration: number;
+        cursorId?: string | null;
+        trigger?: 'manual' | 'continuation' | 'recovery';
+      }) => Promise<void>;
+    },
+    logger?: { warn: (obj: Record<string, unknown>, msg: string) => void },
+    limit = 20,
+  ): Promise<{ recovered: number; staleReclaimed: number; failed: number }> {
+    const now = new Date();
+    const staleQueuedCutoff = new Date(now.getTime() - 60_000);
+
+    const { candidates, staleReclaimed } = await this.db.withTenantContext(tenantId, async (tx) => {
+      const recoveredItems: Array<{ campaignId: string; dispatchGeneration: number }> = [];
+      let reclaimedCount = 0;
+
+      // 1. Reclaim RUNNING campaigns with expired leases that have not completed preparation
+      const expiredRunning = await tx.campaign.findMany({
+        where: {
+          tenantId,
+          status: CampaignStatus.RUNNING,
+          dispatchPreparedAt: null,
+          dispatchLeaseExpiresAt: { not: null, lte: now },
+        },
+        orderBy: [{ dispatchLeaseExpiresAt: 'asc' }, { id: 'asc' }],
+        take: limit,
+        select: { id: true },
+      });
+
+      for (const row of expiredRunning) {
+        const lockedRows = await tx.$queryRaw<
+          Array<{
+            id: string;
+            status: CampaignStatus;
+            dispatch_generation: number;
+            dispatch_lease_expires_at: Date | null;
+            dispatch_prepared_at: Date | null;
+          }>
+        >`
+          SELECT id, status, dispatch_generation, dispatch_lease_expires_at, dispatch_prepared_at
+          FROM campaigns
+          WHERE id = ${row.id}::uuid AND tenant_id = ${tenantId}::uuid
+          FOR UPDATE
+        `;
+        const locked = lockedRows[0];
+        if (
+          !locked ||
+          locked.status !== CampaignStatus.RUNNING ||
+          locked.dispatch_prepared_at !== null ||
+          !locked.dispatch_lease_expires_at ||
+          locked.dispatch_lease_expires_at.getTime() > Date.now()
+        ) {
+          continue;
+        }
+        const nextGen = locked.dispatch_generation + 1;
+        await tx.campaign.update({
+          where: { id: locked.id },
+          data: {
+            dispatchGeneration: nextGen,
+            dispatchOwnerId: null,
+            dispatchLeaseExpiresAt: null,
+            dispatchEnqueuedAt: null,
+          },
+        });
+        reclaimedCount += 1;
+        recoveredItems.push({ campaignId: locked.id, dispatchGeneration: nextGen });
+      }
+
+      // 2. Enqueue QUEUED campaigns where initial enqueue failed or job was never claimed
+      const pendingQueued = await tx.campaign.findMany({
+        where: {
+          tenantId,
+          status: CampaignStatus.QUEUED,
+          dispatchPreparedAt: null,
+          OR: [
+            { dispatchEnqueuedAt: null },
+            { dispatchOwnerId: null, updatedAt: { lt: staleQueuedCutoff } },
+          ],
+        },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        take: limit,
+        select: { id: true, dispatchGeneration: true },
+      });
+
+      for (const q of pendingQueued) {
+        recoveredItems.push({ campaignId: q.id, dispatchGeneration: q.dispatchGeneration });
+      }
+
+      return { candidates: recoveredItems, staleReclaimed: reclaimedCount };
+    });
+
+    let recovered = 0;
+    let failed = 0;
+    for (const item of candidates) {
+      try {
+        await dispatcher.enqueue({
+          campaignId: item.campaignId,
+          tenantId,
+          dispatchGeneration: item.dispatchGeneration,
+          trigger: 'recovery',
+        });
+        await this.markDispatchEnqueued(tenantId, item.campaignId, item.dispatchGeneration);
+        recovered += 1;
+      } catch (err) {
+        failed += 1;
+        logger?.warn(
+          {
+            tenantId,
+            campaignId: item.campaignId,
+            errName: err instanceof Error ? err.name : 'UnknownError',
+          },
+          'Campaign dispatch recovery enqueue failed',
+        );
+      }
+    }
+
+    return { recovered, staleReclaimed, failed };
   }
 }

@@ -24,6 +24,7 @@ import { createTemplatesRouter } from '../modules/templates/templates.routes.js'
 import type { OutboundMessageDispatcher } from '../modules/messages/messages.dispatcher.js';
 import { createMessagesRouter } from '../modules/messages/messages.routes.js';
 import { createConversationsRouter } from '../modules/conversations/conversations.routes.js';
+import type { CampaignDispatchDispatcher } from '../modules/campaigns/campaigns.dispatcher.js';
 import { createCampaignsRouter } from '../modules/campaigns/campaigns.routes.js';
 import type { RealtimeEventPublisher } from '../realtime/realtime.events.js';
 
@@ -58,6 +59,7 @@ export function createV1Router(
   metaWebhookDispatcher?: MetaWebhookQueueDispatcher,
   outboundMessageDispatcher?: OutboundMessageDispatcher,
   realtimePublisher?: RealtimeEventPublisher,
+  campaignDispatchDispatcher?: CampaignDispatchDispatcher,
 ): Router {
   const router = Router();
 
@@ -121,7 +123,10 @@ export function createV1Router(
       '/conversations',
       createConversationsRouter(prisma, env, db, logger, realtimePublisher),
     );
-    router.use('/campaigns', createCampaignsRouter(prisma, env, db));
+    router.use(
+      '/campaigns',
+      createCampaignsRouter(prisma, env, db, campaignDispatchDispatcher, logger),
+    );
     router.use(
       '/',
       createMessagesRouter(prisma, env, db, logger, outboundMessageDispatcher, realtimePublisher),
