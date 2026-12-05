@@ -1,6 +1,8 @@
 import type { CampaignsRepository } from './campaigns.repository.js';
 import type {
+  AudienceSelectionDto,
   CreateCampaignDto,
+  ListCampaignExclusionsQueryDto,
   ListCampaignRecipientsQueryDto,
   ListCampaignsQueryDto,
   UpdateCampaignDto,
@@ -45,5 +47,31 @@ export class CampaignsService {
 
   async getCampaignStats(tenantId: string, campaignId: string) {
     return this.repository.getCampaignStats(tenantId, campaignId);
+  }
+
+  async previewAudience(tenantId: string, campaignId: string, dto: AudienceSelectionDto) {
+    return this.repository.previewAudience(tenantId, campaignId, dto);
+  }
+
+  async materializeAudience(
+    tenantId: string,
+    actorUserId: string,
+    campaignId: string,
+    dto: AudienceSelectionDto,
+    ip?: string,
+  ) {
+    return this.repository.materializeAudience(tenantId, actorUserId, campaignId, dto, ip);
+  }
+
+  async getAudienceStatus(tenantId: string, campaignId: string) {
+    return this.repository.getAudienceStatus(tenantId, campaignId);
+  }
+
+  async listCampaignExclusions(
+    tenantId: string,
+    campaignId: string,
+    query: ListCampaignExclusionsQueryDto,
+  ) {
+    return this.repository.listCampaignExclusions(tenantId, campaignId, query);
   }
 }

@@ -234,6 +234,68 @@ describe('Phase 8: Outbound Messaging Worker & Webhook Status/Inbound Processing
     expect(cancelRes.outcome).toBe('cancelled_consent');
     expect(consentSender.sendTextMessage).not.toHaveBeenCalled();
 
+    // 4b. Older marketing OPTED_OUT still cancels send even with >50 newer transactional records
+    const crowdedContact = await adminDb.client.contact.create({
+      data: {
+        tenantId: tenant.id,
+        phoneE164: '+919879900001',
+        name: 'Crowded Worker Contact',
+        consentStatus: ConsentStatus.OPTED_IN,
+      },
+    });
+    const baseTime = new Date('2026-11-01T10:00:00.000Z');
+    await adminDb.client.consentRecord.create({
+      data: {
+        tenantId: tenant.id,
+        contactId: crowdedContact.id,
+        purpose: 'whatsapp_marketing',
+        status: ConsentStatus.OPTED_OUT,
+        source: 'webhook',
+        capturedAt: baseTime,
+      },
+    });
+    await adminDb.client.consentRecord.createMany({
+      data: Array.from({ length: 55 }, (_, i) => ({
+        tenantId: tenant.id,
+        contactId: crowdedContact.id,
+        purpose: 'whatsapp_transactional',
+        status: ConsentStatus.OPTED_IN,
+        source: 'api',
+        capturedAt: new Date(baseTime.getTime() + (i + 1) * 60_000),
+      })),
+    });
+    const crowdedConv = await adminDb.client.conversation.create({
+      data: {
+        tenantId: tenant.id,
+        contactId: crowdedContact.id,
+        phoneNumberId: phone.id,
+      },
+    });
+    const msgCrowded = await adminDb.client.message.create({
+      data: {
+        tenantId: tenant.id,
+        conversationId: crowdedConv.id,
+        wabaId: waba.id,
+        phoneNumberId: phone.id,
+        contactId: crowdedContact.id,
+        direction: 'OUTBOUND',
+        type: 'TEXT',
+        status: MessageStatus.QUEUED,
+        purpose: 'whatsapp_marketing',
+        idempotencyKey: `crowded-${suffix}`,
+        payloadJson: { body: 'Promo' },
+      },
+    });
+    const crowdedCancelRes = await processOutboundMessageJob(
+      appDb,
+      { messageId: msgCrowded.id, tenantId: tenant.id, purpose: 'whatsapp_marketing' },
+      consentSender,
+      cfg,
+      logger,
+    );
+    expect(crowdedCancelRes.outcome).toBe('cancelled_consent');
+    expect(consentSender.sendTextMessage).not.toHaveBeenCalled();
+
     // 5. Concurrent worker claim -> only one sends
     const concSender: WorkerMetaSender = {
       sendTextMessage: vi.fn(async () => {

@@ -1,14 +1,25 @@
+import { randomUUID } from 'node:crypto';
 import {
+  CampaignExclusionReason,
+  CampaignMaterializationStatus,
   CampaignRecipientStatus,
   CampaignStatus,
   CampaignType,
+  ConsentStatus,
   type DatabaseService,
   type Prisma,
   TemplateStatus,
 } from '@whatsapp-saas/database';
 import type {
+  CampaignAudienceExclusionDto,
+  CampaignAudiencePreviewDto,
+  CampaignAudienceStatusDto,
+  CampaignAudienceSummaryDto,
   CampaignDto,
+  CampaignExclusionReasonDto,
+  CampaignMaterializationStatusDto,
   CampaignRecipientDto,
+  CampaignRecipientSnapshotV1,
   CampaignRecipientStatusDto,
   CampaignStatsDto,
   CampaignStatusDto,
@@ -17,11 +28,18 @@ import type {
 } from '@whatsapp-saas/shared-types';
 import { ConflictError, NotFoundError, ValidationError } from '../../common/errors/app-error.js';
 import type {
+  AudienceSelectionDto,
   CreateCampaignDto,
+  ListCampaignExclusionsQueryDto,
   ListCampaignRecipientsQueryDto,
   ListCampaignsQueryDto,
   UpdateCampaignDto,
 } from './campaigns.schema.js';
+import {
+  CONSENT_RECORD_ORDER_BY,
+  MARKETING_CONSENT_PURPOSES,
+  resolveEffectiveMarketingConsent,
+} from '@whatsapp-saas/shared-utils';
 
 const CAMPAIGN_INCLUDE = {
   template: {
@@ -70,6 +88,14 @@ function normalizeCampaignStatus(status: CampaignStatus): CampaignStatusDto {
   return (status === CampaignStatus.CANCELED ? 'CANCELLED' : status) as CampaignStatusDto;
 }
 
+function toAudienceSummary(json: Prisma.JsonValue): CampaignAudienceSummaryDto | null {
+  const rec = toRecord(json);
+  if (typeof rec['selectedCount'] !== 'number') {
+    return null;
+  }
+  return rec as unknown as CampaignAudienceSummaryDto;
+}
+
 function toCampaignDto(row: CampaignRow): CampaignDto {
   return {
     id: row.id,
@@ -82,6 +108,9 @@ function toCampaignDto(row: CampaignRow): CampaignDto {
     templateName: row.template?.name ?? null,
     templateLanguage: row.template?.language ?? null,
     config: toRecord(row.configJson),
+    materializationStatus: row.materializationStatus as CampaignMaterializationStatusDto,
+    materializedAt: row.materializedAt ? row.materializedAt.toISOString() : null,
+    audienceSummary: toAudienceSummary(row.audienceSummaryJson),
     scheduledAt: row.scheduledAt ? row.scheduledAt.toISOString() : null,
     startedAt: row.startedAt ? row.startedAt.toISOString() : null,
     completedAt: row.completedAt ? row.completedAt.toISOString() : null,
@@ -99,10 +128,14 @@ function toRecipientDto(row: CampaignRecipientRow): CampaignRecipientDto {
     tenantId: row.tenantId,
     campaignId: row.campaignId,
     contactId: row.contactId,
-    contactName: row.contact.name,
-    contactPhoneE164: row.contact.phoneE164,
-    contactConsentStatus: row.contact.consentStatus,
     status: row.status as CampaignRecipientStatusDto,
+    snapshotVersion: row.snapshotVersion,
+    snapshot: toRecord(row.snapshotJson),
+    liveContact: {
+      name: row.contact.name,
+      phoneE164: row.contact.phoneE164,
+      consentStatus: row.contact.consentStatus,
+    },
     messageId: row.messageId,
     errorCode: row.errorCode,
     failureMessage: row.failureMessage,
@@ -128,6 +161,13 @@ const ALL_RECIPIENT_STATUSES: CampaignRecipientStatusDto[] = [
   'UNKNOWN',
   'CANCELLED',
 ];
+
+export interface MaterializeExecutionHooks {
+  leaseDurationMs?: number;
+  onBeforeFirstBatch?: () => Promise<void> | void;
+  onBetweenRecipientAndExclusion?: (batchNumber: number) => Promise<void> | void;
+  onAfterBatchCommit?: (batchNumber: number) => Promise<void> | void;
+}
 
 export class CampaignsRepository {
   constructor(private readonly db: DatabaseService) {}
@@ -286,6 +326,15 @@ export class CampaignsRepository {
         throw new ConflictError('Only DRAFT campaigns can be edited');
       }
 
+      if (
+        dto.config !== undefined &&
+        existing.materializationStatus !== CampaignMaterializationStatus.NOT_STARTED
+      ) {
+        throw new ConflictError(
+          'Cannot modify campaign configuration after audience materialization has started',
+        );
+      }
+
       const now = new Date();
       const nextStatus = (dto.status ?? existing.status) as CampaignStatus;
       if (dto.status !== undefined) {
@@ -379,7 +428,7 @@ export class CampaignsRepository {
     return this.db.withTenantAndUserContext(tenantId, actorUserId, async (tx) => {
       const existing = await tx.campaign.findFirst({
         where: { id: campaignId, tenantId },
-        include: { _count: { select: { recipients: true } } },
+        include: { _count: { select: { recipients: true, exclusions: true } } },
       });
       if (!existing) {
         throw new NotFoundError('Campaign not found');
@@ -389,8 +438,14 @@ export class CampaignsRepository {
         throw new ConflictError('Only DRAFT campaigns can be deleted');
       }
 
-      if (existing._count.recipients > 0) {
-        throw new ConflictError('Campaigns with recipient history cannot be deleted');
+      if (
+        existing._count.recipients > 0 ||
+        existing._count.exclusions > 0 ||
+        existing.materializationStatus !== CampaignMaterializationStatus.NOT_STARTED
+      ) {
+        throw new ConflictError(
+          'Campaigns with materialized audience or history cannot be deleted',
+        );
       }
 
       await tx.campaign.delete({ where: { id: existing.id } });
@@ -485,6 +540,728 @@ export class CampaignsRepository {
         campaignId,
         totalRecipients,
         byStatus,
+      };
+    });
+  }
+
+  private async validateGroupsForTenant(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    groupIds: string[],
+  ): Promise<string[]> {
+    const uniqueGroupIds = Array.from(new Set(groupIds)).sort();
+    const groups = await tx.contactGroup.findMany({
+      where: { tenantId, id: { in: uniqueGroupIds }, archivedAt: null },
+      select: { id: true },
+    });
+    if (groups.length !== uniqueGroupIds.length) {
+      throw new NotFoundError('One or more selected contact groups were not found');
+    }
+    return uniqueGroupIds;
+  }
+
+  private buildAudienceContactFilter(
+    tenantId: string,
+    uniqueGroupIds: string[],
+    filters?: AudienceSelectionDto['filters'],
+  ): Prisma.ContactWhereInput {
+    const where: Prisma.ContactWhereInput = {
+      tenantId,
+      groupMemberships: {
+        some: {
+          tenantId,
+          groupId: { in: uniqueGroupIds },
+        },
+      },
+    };
+    if (filters?.consentStatus) {
+      where.consentStatus = filters.consentStatus as ConsentStatus;
+    }
+    if (filters?.source) {
+      where.source = filters.source;
+    }
+    if (filters?.search) {
+      where.OR = [
+        { name: { contains: filters.search, mode: 'insensitive' } },
+        { phoneE164: { contains: filters.search, mode: 'insensitive' } },
+      ];
+    }
+    return where;
+  }
+
+  private resolveEffectiveMarketingConsent(
+    contactConsentStatus: ConsentStatus,
+    consentRecords: Array<{ purpose: string; status: ConsentStatus }>,
+  ): ConsentStatus {
+    return resolveEffectiveMarketingConsent(contactConsentStatus, consentRecords);
+  }
+
+  private classifyContactEligibility(contact: {
+    deletedAt: Date | null;
+    phoneE164: string;
+    consentStatus: ConsentStatus;
+    consentRecords: Array<{ purpose: string; status: ConsentStatus }>;
+  }):
+    | { eligible: true; effectiveConsentStatus: ConsentStatus }
+    | {
+        eligible: false;
+        reason: CampaignExclusionReason;
+        detail: string;
+        effectiveConsentStatus: ConsentStatus;
+      } {
+    const effectiveConsentStatus = this.resolveEffectiveMarketingConsent(
+      contact.consentStatus,
+      contact.consentRecords,
+    );
+    if (contact.deletedAt !== null) {
+      return {
+        eligible: false,
+        reason: CampaignExclusionReason.ARCHIVED_CONTACT,
+        detail: 'Contact is archived',
+        effectiveConsentStatus,
+      };
+    }
+    if (!/^\+[1-9]\d{7,14}$/.test(contact.phoneE164)) {
+      return {
+        eligible: false,
+        reason: CampaignExclusionReason.INVALID_PHONE,
+        detail: 'Contact phone number is not valid E.164',
+        effectiveConsentStatus,
+      };
+    }
+    if (effectiveConsentStatus === ConsentStatus.OPTED_OUT) {
+      return {
+        eligible: false,
+        reason: CampaignExclusionReason.CONSENT_OPTED_OUT,
+        detail: 'Contact has opted out of marketing messages',
+        effectiveConsentStatus,
+      };
+    }
+    if (effectiveConsentStatus !== ConsentStatus.OPTED_IN) {
+      return {
+        eligible: false,
+        reason: CampaignExclusionReason.CONSENT_UNKNOWN,
+        detail: 'Contact lacks explicit marketing opt-in',
+        effectiveConsentStatus,
+      };
+    }
+    return { eligible: true, effectiveConsentStatus };
+  }
+
+  private buildSnapshot(
+    contact: {
+      id: string;
+      phoneE164: string;
+      name: string | null;
+      attributesJson: Prisma.JsonValue;
+    },
+    effectiveConsentStatus: ConsentStatus,
+    sourceGroupIds: string[],
+    capturedAtIso: string,
+  ): CampaignRecipientSnapshotV1 {
+    return {
+      version: 1,
+      contactId: contact.id,
+      phoneE164: contact.phoneE164,
+      displayName: contact.name,
+      attributes: toRecord(contact.attributesJson),
+      sourceGroupIds,
+      consentStatusAtSnapshot: effectiveConsentStatus,
+      capturedAt: capturedAtIso,
+    };
+  }
+
+  private emptyExclusionsByReason(): Record<CampaignExclusionReasonDto, number> {
+    return {
+      INVALID_PHONE: 0,
+      ARCHIVED_CONTACT: 0,
+      CONSENT_OPTED_OUT: 0,
+      CONSENT_UNKNOWN: 0,
+    };
+  }
+
+  async previewAudience(
+    tenantId: string,
+    campaignId: string,
+    dto: AudienceSelectionDto,
+  ): Promise<CampaignAudiencePreviewDto> {
+    return this.db.withTenantContext(tenantId, async (tx) => {
+      const campaign = await tx.campaign.findFirst({
+        where: { id: campaignId, tenantId },
+        select: { id: true },
+      });
+      if (!campaign) {
+        throw new NotFoundError('Campaign not found');
+      }
+
+      const uniqueGroupIds = await this.validateGroupsForTenant(tx, tenantId, dto.groupIds);
+      const contactWhere = this.buildAudienceContactFilter(tenantId, uniqueGroupIds, dto.filters);
+
+      const selectedCount = await tx.contactGroupMember.count({
+        where: {
+          tenantId,
+          groupId: { in: uniqueGroupIds },
+          contact: contactWhere,
+        },
+      });
+
+      const exclusionsByReason = this.emptyExclusionsByReason();
+      let deduplicatedCount = 0;
+      let eligibleCount = 0;
+      let excludedCount = 0;
+      let batchCount = 0;
+      let cursorId: string | undefined;
+
+      while (true) {
+        const batch = await tx.contact.findMany({
+          where: cursorId ? { AND: [contactWhere, { id: { gt: cursorId } }] } : contactWhere,
+          select: {
+            id: true,
+            phoneE164: true,
+            consentStatus: true,
+            deletedAt: true,
+            consentRecords: {
+              where: { purpose: { in: [...MARKETING_CONSENT_PURPOSES] } },
+              orderBy: CONSENT_RECORD_ORDER_BY,
+              take: 1,
+              select: { purpose: true, status: true },
+            },
+          },
+          orderBy: { id: 'asc' },
+          take: dto.batchSize,
+        });
+        if (batch.length === 0) break;
+        batchCount += 1;
+
+        for (const c of batch) {
+          deduplicatedCount += 1;
+          const decision = this.classifyContactEligibility(c);
+          if (decision.eligible) {
+            eligibleCount += 1;
+          } else {
+            excludedCount += 1;
+            exclusionsByReason[decision.reason as CampaignExclusionReasonDto] += 1;
+          }
+        }
+
+        cursorId = batch[batch.length - 1]!.id;
+        if (batch.length < dto.batchSize) break;
+      }
+
+      return {
+        campaignId,
+        groupIds: uniqueGroupIds,
+        selectedCount,
+        deduplicatedCount,
+        duplicateCount: Math.max(0, selectedCount - deduplicatedCount),
+        eligibleCount,
+        excludedCount,
+        materializedCount: 0,
+        batchCount,
+        exclusionsByReason,
+      };
+    });
+  }
+
+  private areAudienceSelectionsEqual(
+    existingConfig: Record<string, unknown>,
+    uniqueGroupIds: string[],
+    normalizedFilters: {
+      consentStatus: string | null;
+      search: string | null;
+      source: string | null;
+    },
+  ): boolean {
+    const existingAudience = existingConfig['audience'] as
+      { groupIds?: unknown; filters?: Record<string, unknown> } | undefined;
+    if (!existingAudience || !Array.isArray(existingAudience.groupIds)) {
+      return false;
+    }
+    const existingGroupIds = [...existingAudience.groupIds].map(String).sort();
+    const existingFilters = existingAudience.filters ?? {};
+    const sameGroups =
+      existingGroupIds.length === uniqueGroupIds.length &&
+      existingGroupIds.every((id, idx) => id === uniqueGroupIds[idx]);
+    const sameFilters =
+      (existingFilters['consentStatus'] ?? null) === normalizedFilters.consentStatus &&
+      (existingFilters['search'] ?? null) === normalizedFilters.search &&
+      (existingFilters['source'] ?? null) === normalizedFilters.source;
+    return sameGroups && sameFilters;
+  }
+
+  async materializeAudience(
+    tenantId: string,
+    actorUserId: string,
+    campaignId: string,
+    dto: AudienceSelectionDto,
+    ip?: string,
+    hooks?: MaterializeExecutionHooks,
+  ): Promise<{
+    campaign: CampaignDto;
+    summary: CampaignAudienceSummaryDto;
+    alreadyMaterialized: boolean;
+  }> {
+    const leaseDurationMs = hooks?.leaseDurationMs ?? 30_000;
+    const ownerId = randomUUID();
+    const normalizedFilters = {
+      consentStatus: dto.filters?.consentStatus ?? null,
+      search: dto.filters?.search ?? null,
+      source: dto.filters?.source ?? null,
+    };
+
+    const acquired = await this.db.withTenantAndUserContext(tenantId, actorUserId, async (tx) => {
+      await tx.$queryRaw`
+        SELECT id FROM campaigns
+        WHERE id = ${campaignId}::uuid AND tenant_id = ${tenantId}::uuid
+        FOR UPDATE
+      `;
+
+      const existing = await tx.campaign.findFirst({
+        where: { id: campaignId, tenantId },
+        include: CAMPAIGN_INCLUDE,
+      });
+      if (!existing) {
+        throw new NotFoundError('Campaign not found');
+      }
+      if (existing.status !== CampaignStatus.DRAFT) {
+        throw new ConflictError('Only DRAFT campaigns can materialize an audience');
+      }
+
+      const uniqueGroupIds = await this.validateGroupsForTenant(tx, tenantId, dto.groupIds);
+      const existingConfig = toRecord(existing.configJson);
+
+      if (existing.materializationStatus === CampaignMaterializationStatus.COMPLETED) {
+        if (this.areAudienceSelectionsEqual(existingConfig, uniqueGroupIds, normalizedFilters)) {
+          const summary = toAudienceSummary(existing.audienceSummaryJson) ?? {
+            selectedCount: 0,
+            deduplicatedCount: 0,
+            duplicateCount: 0,
+            eligibleCount: 0,
+            excludedCount: 0,
+            materializedCount: 0,
+            batchCount: 0,
+            exclusionsByReason: this.emptyExclusionsByReason(),
+          };
+          return {
+            alreadyMaterialized: true as const,
+            campaign: toCampaignDto(existing),
+            summary,
+            uniqueGroupIds,
+          };
+        }
+        throw new ConflictError('Campaign audience is already materialized and immutable');
+      }
+
+      if (
+        existing.materializationStatus === CampaignMaterializationStatus.IN_PROGRESS &&
+        existing.materializationLeaseExpiresAt &&
+        existing.materializationLeaseExpiresAt.getTime() > Date.now()
+      ) {
+        throw new ConflictError('Campaign audience materialization is already in progress');
+      }
+
+      const [existingRecipientCount, existingExclusionCount] = await Promise.all([
+        tx.campaignRecipient.count({ where: { tenantId, campaignId } }),
+        tx.campaignAudienceExclusion.count({ where: { tenantId, campaignId } }),
+      ]);
+      if (
+        (existingRecipientCount > 0 || existingExclusionCount > 0) &&
+        existingConfig['audience'] &&
+        !this.areAudienceSelectionsEqual(existingConfig, uniqueGroupIds, normalizedFilters)
+      ) {
+        throw new ConflictError(
+          'Retry must use the same audience selection as the interrupted materialization',
+        );
+      }
+
+      const normalizedSelection = {
+        groupIds: uniqueGroupIds,
+        filters: normalizedFilters,
+      };
+      const nextConfig = {
+        ...existingConfig,
+        audience: normalizedSelection,
+      };
+
+      await tx.campaign.update({
+        where: { id: existing.id },
+        data: {
+          materializationStatus: CampaignMaterializationStatus.IN_PROGRESS,
+          materializationOwnerId: ownerId,
+          materializationLeaseExpiresAt: new Date(Date.now() + leaseDurationMs),
+          materializationError: null,
+          configJson: nextConfig as Prisma.InputJsonValue,
+          updatedByUserId: actorUserId,
+        },
+      });
+
+      return {
+        alreadyMaterialized: false as const,
+        uniqueGroupIds,
+      };
+    });
+
+    if (acquired.alreadyMaterialized) {
+      return {
+        campaign: acquired.campaign,
+        summary: acquired.summary,
+        alreadyMaterialized: true,
+      };
+    }
+
+    const { uniqueGroupIds } = acquired;
+    const contactWhere = this.buildAudienceContactFilter(tenantId, uniqueGroupIds, dto.filters);
+    const capturedAtIso = new Date().toISOString();
+    let batchNumber = 0;
+
+    try {
+      await hooks?.onBeforeFirstBatch?.();
+
+      let cursorId: string | undefined;
+      while (true) {
+        batchNumber += 1;
+        const currentBatchNumber = batchNumber;
+
+        const step = await this.db.withTenantAndUserContext(tenantId, actorUserId, async (tx) => {
+          const lockedRows = await tx.$queryRaw<
+            Array<{
+              id: string;
+              status: CampaignStatus;
+              materialization_status: CampaignMaterializationStatus;
+              materialization_owner_id: string | null;
+            }>
+          >`
+            SELECT id, status, materialization_status, materialization_owner_id
+            FROM campaigns
+            WHERE id = ${campaignId}::uuid AND tenant_id = ${tenantId}::uuid
+            FOR UPDATE
+          `;
+          const locked = lockedRows[0];
+          if (
+            !locked ||
+            locked.status !== CampaignStatus.DRAFT ||
+            locked.materialization_status !== CampaignMaterializationStatus.IN_PROGRESS ||
+            locked.materialization_owner_id !== ownerId
+          ) {
+            throw new ConflictError('Materialization ownership lost');
+          }
+
+          await tx.campaign.update({
+            where: { id: campaignId },
+            data: {
+              materializationLeaseExpiresAt: new Date(Date.now() + leaseDurationMs),
+            },
+          });
+
+          const batch = await tx.contact.findMany({
+            where: cursorId ? { AND: [contactWhere, { id: { gt: cursorId } }] } : contactWhere,
+            select: {
+              id: true,
+              phoneE164: true,
+              name: true,
+              attributesJson: true,
+              consentStatus: true,
+              deletedAt: true,
+              groupMemberships: {
+                where: { tenantId, groupId: { in: uniqueGroupIds } },
+                select: { groupId: true },
+                orderBy: { groupId: 'asc' },
+              },
+              consentRecords: {
+                where: { purpose: { in: [...MARKETING_CONSENT_PURPOSES] } },
+                orderBy: CONSENT_RECORD_ORDER_BY,
+                take: 1,
+                select: { purpose: true, status: true },
+              },
+            },
+            orderBy: { id: 'asc' },
+            take: dto.batchSize,
+          });
+          if (batch.length === 0) {
+            return { done: true as const, lastId: cursorId };
+          }
+
+          const batchContactIds = batch.map((c) => c.id);
+          const [existingRecipients, existingExclusions] = await Promise.all([
+            tx.campaignRecipient.findMany({
+              where: { tenantId, campaignId, contactId: { in: batchContactIds } },
+              select: { contactId: true },
+            }),
+            tx.campaignAudienceExclusion.findMany({
+              where: { tenantId, campaignId, contactId: { in: batchContactIds } },
+              select: { contactId: true },
+            }),
+          ]);
+          const alreadyDecidedIds = new Set<string>([
+            ...existingRecipients.map((r) => r.contactId),
+            ...existingExclusions.map((e) => e.contactId),
+          ]);
+
+          const eligibleRows: Prisma.CampaignRecipientCreateManyInput[] = [];
+          const exclusionRows: Prisma.CampaignAudienceExclusionCreateManyInput[] = [];
+
+          for (const c of batch) {
+            if (alreadyDecidedIds.has(c.id)) {
+              continue;
+            }
+            const decision = this.classifyContactEligibility(c);
+            const sourceGroupIds = c.groupMemberships.map((gm) => gm.groupId);
+            const snapshot = this.buildSnapshot(
+              c,
+              decision.effectiveConsentStatus,
+              sourceGroupIds,
+              capturedAtIso,
+            );
+
+            if (decision.eligible) {
+              eligibleRows.push({
+                tenantId,
+                campaignId,
+                contactId: c.id,
+                status: CampaignRecipientStatus.PENDING,
+                snapshotVersion: 1,
+                snapshotJson: snapshot as unknown as Prisma.InputJsonValue,
+              });
+            } else {
+              exclusionRows.push({
+                tenantId,
+                campaignId,
+                contactId: c.id,
+                reason: decision.reason,
+                detail: decision.detail,
+                snapshotJson: snapshot as unknown as Prisma.InputJsonValue,
+              });
+            }
+          }
+
+          if (eligibleRows.length > 0) {
+            await tx.campaignRecipient.createMany({ data: eligibleRows, skipDuplicates: true });
+          }
+
+          await hooks?.onBetweenRecipientAndExclusion?.(currentBatchNumber);
+
+          if (exclusionRows.length > 0) {
+            await tx.campaignAudienceExclusion.createMany({
+              data: exclusionRows,
+              skipDuplicates: true,
+            });
+          }
+
+          return {
+            done: batch.length < dto.batchSize,
+            lastId: batch[batch.length - 1]!.id,
+          };
+        });
+
+        await hooks?.onAfterBatchCommit?.(currentBatchNumber);
+
+        if (step.done) {
+          break;
+        }
+        cursorId = step.lastId;
+      }
+
+      return await this.db.withTenantAndUserContext(tenantId, actorUserId, async (tx) => {
+        const lockedRows = await tx.$queryRaw<
+          Array<{
+            id: string;
+            status: CampaignStatus;
+            materialization_status: CampaignMaterializationStatus;
+            materialization_owner_id: string | null;
+          }>
+        >`
+          SELECT id, status, materialization_status, materialization_owner_id
+          FROM campaigns
+          WHERE id = ${campaignId}::uuid AND tenant_id = ${tenantId}::uuid
+          FOR UPDATE
+        `;
+        const locked = lockedRows[0];
+        if (
+          !locked ||
+          locked.status !== CampaignStatus.DRAFT ||
+          locked.materialization_status !== CampaignMaterializationStatus.IN_PROGRESS ||
+          locked.materialization_owner_id !== ownerId
+        ) {
+          throw new ConflictError('Materialization ownership lost');
+        }
+
+        const [
+          selectedCount,
+          deduplicatedCount,
+          materializedCount,
+          excludedCount,
+          groupedExclusions,
+        ] = await Promise.all([
+          tx.contactGroupMember.count({
+            where: {
+              tenantId,
+              groupId: { in: uniqueGroupIds },
+              contact: contactWhere,
+            },
+          }),
+          tx.contact.count({ where: contactWhere }),
+          tx.campaignRecipient.count({ where: { tenantId, campaignId } }),
+          tx.campaignAudienceExclusion.count({ where: { tenantId, campaignId } }),
+          tx.campaignAudienceExclusion.groupBy({
+            by: ['reason'],
+            where: { tenantId, campaignId },
+            _count: { _all: true },
+          }),
+        ]);
+
+        const exclusionsByReason = this.emptyExclusionsByReason();
+        for (const group of groupedExclusions) {
+          exclusionsByReason[group.reason as CampaignExclusionReasonDto] = group._count._all;
+        }
+
+        const computedBatchCount =
+          deduplicatedCount === 0
+            ? 0
+            : Math.max(batchNumber, Math.ceil(deduplicatedCount / dto.batchSize));
+
+        const summary: CampaignAudienceSummaryDto = {
+          selectedCount,
+          deduplicatedCount,
+          duplicateCount: Math.max(0, selectedCount - deduplicatedCount),
+          eligibleCount: materializedCount,
+          excludedCount,
+          materializedCount,
+          batchCount: computedBatchCount,
+          exclusionsByReason,
+        };
+
+        const updated = await tx.campaign.update({
+          where: { id: campaignId },
+          data: {
+            materializationStatus: CampaignMaterializationStatus.COMPLETED,
+            materializedAt: new Date(),
+            materializationOwnerId: null,
+            materializationLeaseExpiresAt: null,
+            materializationError: null,
+            audienceSummaryJson: summary as unknown as Prisma.InputJsonValue,
+            updatedByUserId: actorUserId,
+          },
+          include: CAMPAIGN_INCLUDE,
+        });
+
+        await tx.auditLog.create({
+          data: {
+            tenantId,
+            actorUserId,
+            action: 'campaign.audience.materialized',
+            resourceType: 'campaign',
+            resourceId: updated.id,
+            ip: ip ?? null,
+            metadataJson: summary as unknown as Prisma.InputJsonValue,
+          },
+        });
+
+        return {
+          campaign: toCampaignDto(updated),
+          summary,
+          alreadyMaterialized: false,
+        };
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Audience materialization failed';
+      try {
+        await this.db.withTenantAndUserContext(tenantId, actorUserId, async (tx) => {
+          await tx.campaign.updateMany({
+            where: {
+              id: campaignId,
+              tenantId,
+              materializationOwnerId: ownerId,
+              materializationStatus: CampaignMaterializationStatus.IN_PROGRESS,
+            },
+            data: {
+              materializationStatus: CampaignMaterializationStatus.FAILED,
+              materializationOwnerId: null,
+              materializationLeaseExpiresAt: null,
+              materializationError: message.slice(0, 500),
+              updatedByUserId: actorUserId,
+            },
+          });
+        });
+      } catch {
+        // Preserve original failure if failure recording itself fails
+      }
+      throw error;
+    }
+  }
+
+  async getAudienceStatus(
+    tenantId: string,
+    campaignId: string,
+  ): Promise<CampaignAudienceStatusDto> {
+    return this.db.withTenantContext(tenantId, async (tx) => {
+      const row = await tx.campaign.findFirst({
+        where: { id: campaignId, tenantId },
+        select: {
+          id: true,
+          materializationStatus: true,
+          materializedAt: true,
+          materializationLeaseExpiresAt: true,
+          materializationError: true,
+          audienceSummaryJson: true,
+        },
+      });
+      if (!row) {
+        throw new NotFoundError('Campaign not found');
+      }
+      return {
+        campaignId: row.id,
+        materializationStatus: row.materializationStatus as CampaignMaterializationStatusDto,
+        materializedAt: row.materializedAt ? row.materializedAt.toISOString() : null,
+        materializationLeaseExpiresAt: row.materializationLeaseExpiresAt
+          ? row.materializationLeaseExpiresAt.toISOString()
+          : null,
+        materializationError: row.materializationError,
+        summary: toAudienceSummary(row.audienceSummaryJson),
+      };
+    });
+  }
+
+  async listCampaignExclusions(
+    tenantId: string,
+    campaignId: string,
+    query: ListCampaignExclusionsQueryDto,
+  ): Promise<CursorPaginatedResultDto<CampaignAudienceExclusionDto>> {
+    return this.db.withTenantContext(tenantId, async (tx) => {
+      const campaign = await tx.campaign.findFirst({
+        where: { id: campaignId, tenantId },
+        select: { id: true },
+      });
+      if (!campaign) {
+        throw new NotFoundError('Campaign not found');
+      }
+
+      const where: Prisma.CampaignAudienceExclusionWhereInput = { tenantId, campaignId };
+      if (query.reason !== 'ALL') {
+        where.reason = query.reason as CampaignExclusionReason;
+      }
+
+      const rows = await tx.campaignAudienceExclusion.findMany({
+        where,
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        take: query.limit + 1,
+        ...(query.cursor ? { cursor: { id: query.cursor }, skip: 1 } : {}),
+      });
+
+      const hasMore = rows.length > query.limit;
+      const sliced = hasMore ? rows.slice(0, query.limit) : rows;
+      return {
+        items: sliced.map((r) => ({
+          id: r.id,
+          tenantId: r.tenantId,
+          campaignId: r.campaignId,
+          contactId: r.contactId,
+          reason: r.reason as CampaignExclusionReasonDto,
+          detail: r.detail,
+          snapshot: toRecord(r.snapshotJson),
+          createdAt: r.createdAt.toISOString(),
+        })),
+        nextCursor: hasMore && sliced.length > 0 ? sliced[sliced.length - 1]!.id : null,
+        hasMore,
       };
     });
   }

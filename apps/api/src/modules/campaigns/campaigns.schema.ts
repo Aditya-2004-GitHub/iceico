@@ -66,7 +66,32 @@ export const listCampaignRecipientsQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(50),
 });
 
+export const listCampaignExclusionsQuerySchema = z.object({
+  reason: z
+    .enum(['ALL', 'INVALID_PHONE', 'ARCHIVED_CONTACT', 'CONSENT_OPTED_OUT', 'CONSENT_UNKNOWN'])
+    .default('ALL'),
+  cursor: z.string().uuid().optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+});
+
+export const audienceSelectionSchema = z.object({
+  groupIds: z
+    .array(z.string().uuid('Invalid groupId'))
+    .min(1, 'At least one contact group is required')
+    .max(50, 'At most 50 contact groups can be selected'),
+  filters: z
+    .object({
+      consentStatus: z.enum(['OPTED_IN', 'OPTED_OUT', 'UNKNOWN']).optional(),
+      search: z.string().trim().max(120).optional(),
+      source: z.string().trim().max(80).optional(),
+    })
+    .optional(),
+  batchSize: z.coerce.number().int().min(10).max(500).default(100),
+});
+
 export type CreateCampaignDto = z.infer<typeof createCampaignSchema>;
 export type UpdateCampaignDto = z.infer<typeof updateCampaignSchema>;
 export type ListCampaignsQueryDto = z.infer<typeof listCampaignsQuerySchema>;
 export type ListCampaignRecipientsQueryDto = z.infer<typeof listCampaignRecipientsQuerySchema>;
+export type ListCampaignExclusionsQueryDto = z.infer<typeof listCampaignExclusionsQuerySchema>;
+export type AudienceSelectionDto = z.infer<typeof audienceSelectionSchema>;

@@ -114,6 +114,20 @@ enum CampaignStatus {
   FAILED
 }
 
+enum CampaignMaterializationStatus {
+  NOT_STARTED
+  IN_PROGRESS
+  COMPLETED
+  FAILED
+}
+
+enum CampaignExclusionReason {
+  INVALID_PHONE
+  ARCHIVED_CONTACT
+  CONSENT_OPTED_OUT
+  CONSENT_UNKNOWN
+}
+
 enum CampaignRecipientStatus {
   PENDING
   QUEUED
@@ -181,6 +195,7 @@ model Tenant {
   messageEvents       MessageEvent[]
   campaigns           Campaign[]
   campaignRecipients  CampaignRecipient[]
+  campaignExclusions  CampaignAudienceExclusion[]
   webhookEndpoints    WebhookEndpoint[]
   webhookDeliveries   WebhookDelivery[]
   webhookEvents       WebhookEvent[]
@@ -430,6 +445,7 @@ model Contact {
   conversations      Conversation[]
   messages           Message[]
   campaignRecipients CampaignRecipient[]
+  campaignExclusions CampaignAudienceExclusion[]
 
   @@unique([tenantId, id])
   @@unique([tenantId, phoneE164])
@@ -602,8 +618,14 @@ model Campaign {
   status          CampaignStatus @default(DRAFT)
   campaignType    CampaignType   @default(BROADCAST) @map("campaign_type")
   templateId      String?        @map("template_id") @db.Uuid
-  configJson      Json           @default("{}") @map("config_json") @db.JsonB
-  scheduledAt     DateTime?      @map("scheduled_at") @db.Timestamptz(6)
+  configJson                    Json                        @default("{}") @map("config_json") @db.JsonB
+  materializationStatus         CampaignMaterializationStatus @default(NOT_STARTED) @map("materialization_status")
+  materializedAt                DateTime?                   @map("materialized_at") @db.Timestamptz(6)
+  materializationOwnerId        String?                     @map("materialization_owner_id") @db.Uuid
+  materializationLeaseExpiresAt DateTime?                   @map("materialization_lease_expires_at") @db.Timestamptz(6)
+  materializationError          String?                     @map("materialization_error") @db.VarChar(500)
+  audienceSummaryJson           Json                        @default("{}") @map("audience_summary_json") @db.JsonB
+  scheduledAt           DateTime?                   @map("scheduled_at") @db.Timestamptz(6)
   startedAt       DateTime?      @map("started_at") @db.Timestamptz(6)
   completedAt     DateTime?      @map("completed_at") @db.Timestamptz(6)
   cancelledAt     DateTime?      @map("cancelled_at") @db.Timestamptz(6)
@@ -615,8 +637,9 @@ model Campaign {
   tenant     Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   template   MessageTemplate?    @relation(fields: [tenantId, templateId], references: [tenantId, id], onDelete: Restrict)
   createdBy  TenantMembership?   @relation("CampaignCreatedBy", fields: [tenantId, createdByUserId], references: [tenantId, userId], onDelete: Restrict)
-  updatedBy  TenantMembership?   @relation("CampaignUpdatedBy", fields: [tenantId, updatedByUserId], references: [tenantId, userId], onDelete: Restrict)
+  updatedBy  TenantMembership?           @relation("CampaignUpdatedBy", fields: [tenantId, updatedByUserId], references: [tenantId, userId], onDelete: Restrict)
   recipients CampaignRecipient[]
+  exclusions CampaignAudienceExclusion[]
 
   @@unique([tenantId, id])
   @@index([tenantId, status, scheduledAt])
@@ -629,9 +652,11 @@ model CampaignRecipient {
   tenantId       String                  @map("tenant_id") @db.Uuid
   campaignId     String                  @map("campaign_id") @db.Uuid
   contactId      String                  @map("contact_id") @db.Uuid
-  status         CampaignRecipientStatus @default(PENDING)
-  messageId      String?                 @map("message_id") @db.Uuid
-  errorCode      String?                 @map("error_code") @db.VarChar(64)
+  status          CampaignRecipientStatus @default(PENDING)
+  messageId       String?                 @map("message_id") @db.Uuid
+  snapshotVersion Int                     @default(1) @map("snapshot_version")
+  snapshotJson    Json                    @default("{}") @map("snapshot_json") @db.JsonB
+  errorCode       String?                 @map("error_code") @db.VarChar(64)
   failureMessage String?                 @map("failure_message") @db.VarChar(500)
   queuedAt       DateTime?               @map("queued_at") @db.Timestamptz(6)
   sentAt         DateTime?               @map("sent_at") @db.Timestamptz(6)
@@ -649,6 +674,25 @@ model CampaignRecipient {
   @@unique([campaignId, contactId])
   @@index([tenantId, campaignId, status])
   @@map("campaign_recipients")
+}
+
+model CampaignAudienceExclusion {
+  id           String                  @id @default(uuid()) @db.Uuid
+  tenantId     String                  @map("tenant_id") @db.Uuid
+  campaignId   String                  @map("campaign_id") @db.Uuid
+  contactId    String                  @map("contact_id") @db.Uuid
+  reason       CampaignExclusionReason
+  detail       String?                 @db.VarChar(255)
+  snapshotJson Json                    @default("{}") @map("snapshot_json") @db.JsonB
+  createdAt    DateTime                @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant   Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  campaign Campaign @relation(fields: [tenantId, campaignId], references: [tenantId, id], onDelete: Cascade)
+  contact  Contact  @relation(fields: [tenantId, contactId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([campaignId, contactId])
+  @@index([tenantId, campaignId, reason])
+  @@map("campaign_audience_exclusions")
 }
 
 // ============================================================================

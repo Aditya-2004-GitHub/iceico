@@ -103,3 +103,17 @@ Standard error codes include `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `VALIDATI
 - `PATCH /api/v1/conversations/:conversationId/assignment` (`messages:send`, CSRF) — Assign, reassign, or unassign a conversation to an active tenant member (with audit log & `OutboxEvent`).
 - `PATCH /api/v1/conversations/:conversationId/status` (`messages:send`, CSRF) — Open, close, resolve, or mark pending a conversation (with audit log & `OutboxEvent`).
 - `POST /api/v1/conversations/:conversationId/read` (`contacts:read`, CSRF) — Reset `unread_count` to `0` and emit `conversation.unread.updated`.
+
+## Phase 10.1 & 10.2 Endpoints: Campaigns & Audience Snapshots
+
+- `POST /api/v1/campaigns` (`campaigns:write`, CSRF) — Create a `DRAFT` campaign (`templateId` optional).
+- `GET /api/v1/campaigns` (`campaigns:read`) — Cursor-paginated campaign list with `search` and `status` filters.
+- `GET /api/v1/campaigns/:campaignId` (`campaigns:read`) — Retrieve campaign details.
+- `PATCH /api/v1/campaigns/:campaignId` (`campaigns:write`, CSRF) — Update `DRAFT` campaign fields and allowed user status transitions (`DRAFT`, `SCHEDULED`, `CANCELLED`).
+- `DELETE /api/v1/campaigns/:campaignId` (`campaigns:write`, CSRF) — Delete an unmaterialized `DRAFT` campaign.
+- `GET /api/v1/campaigns/:campaignId/recipients` (`campaigns:read`) — Cursor-paginated materialized recipient snapshots (`snapshot` is authoritative frozen campaign data; `liveContact` contains current `contacts` row metadata for UI convenience).
+- `GET /api/v1/campaigns/:campaignId/stats` (`campaigns:read`) — Recipient counts grouped by status.
+- `POST /api/v1/campaigns/:campaignId/audience/preview` (`campaigns:read`, CSRF) — Dry-run audience selection counts across contact groups using Phase 7 marketing consent rules (`whatsapp_marketing` / `all` `ConsentRecord` history with `Contact.consentStatus` fallback).
+- `POST /api/v1/campaigns/:campaignId/audience/materialize` (`campaigns:write`, CSRF) — Materialize immutable recipient snapshots and exclusions in durable bounded-batch transactions with lease ownership (`409` while active lease is held; recoverable on `FAILED` or expired lease).
+- `GET /api/v1/campaigns/:campaignId/audience` (`campaigns:read`) — Retrieve materialization status, timestamp, active lease expiry (`materializationLeaseExpiresAt`), failure reason (`materializationError`), and summary counts.
+- `GET /api/v1/campaigns/:campaignId/exclusions` (`campaigns:read`) — Cursor-paginated excluded contacts and reasons (mutually exclusive with `campaign_recipients` per campaign).

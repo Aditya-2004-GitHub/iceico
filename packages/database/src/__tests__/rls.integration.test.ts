@@ -1280,5 +1280,56 @@ describe('PostgreSQL Row-Level Security (RLS), Privileged Roles & Concurrency In
         tx.campaignRecipient.findMany({ where: { campaignId: campA.id } }),
       ),
     ).toHaveLength(0);
+
+    // Phase 10.2: campaign_audience_exclusions RLS, cross-tenant FK & uniqueness
+    const exclContactA = await adminDb.client.contact.create({
+      data: { tenantId: tenantA.id, phoneE164: '+919820000003', name: 'Excl Contact A' },
+    });
+    await appDb.withTenantContext(tenantA.id, (tx) =>
+      tx.campaignAudienceExclusion.create({
+        data: {
+          tenantId: tenantA.id,
+          campaignId: campA.id,
+          contactId: exclContactA.id,
+          reason: 'CONSENT_UNKNOWN',
+          detail: 'No opt-in',
+        },
+      }),
+    );
+
+    expect(
+      await appDb.client.campaignAudienceExclusion.findMany({ where: { campaignId: campA.id } }),
+    ).toHaveLength(0);
+    expect(
+      await appDb.withTenantContext(tenantB.id, (tx) =>
+        tx.campaignAudienceExclusion.findMany({ where: { campaignId: campA.id } }),
+      ),
+    ).toHaveLength(0);
+
+    await expect(
+      appDb.withTenantContext(tenantA.id, (tx) =>
+        tx.campaignAudienceExclusion.create({
+          data: {
+            tenantId: tenantA.id,
+            campaignId: campA.id,
+            contactId: contactB.id,
+            reason: 'CONSENT_UNKNOWN',
+          },
+        }),
+      ),
+    ).rejects.toThrow();
+
+    await expect(
+      appDb.withTenantContext(tenantA.id, (tx) =>
+        tx.campaignAudienceExclusion.create({
+          data: {
+            tenantId: tenantA.id,
+            campaignId: campA.id,
+            contactId: exclContactA.id,
+            reason: 'CONSENT_OPTED_OUT',
+          },
+        }),
+      ),
+    ).rejects.toThrow();
   });
 });

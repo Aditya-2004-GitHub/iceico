@@ -28,3 +28,40 @@ export function parseCsvList(value: string | undefined): string[] {
     .map((item) => item.trim())
     .filter((item) => item.length > 0);
 }
+
+export const MARKETING_CONSENT_PURPOSES = ['whatsapp_marketing', 'all'] as const;
+export const TRANSACTIONAL_CONSENT_PURPOSES = [
+  'whatsapp_transactional',
+  'whatsapp_utility',
+  'all',
+] as const;
+
+export const CONSENT_RECORD_ORDER_BY = [
+  { capturedAt: 'desc' as const },
+  { createdAt: 'desc' as const },
+  { id: 'desc' as const },
+];
+
+export type ConsentStatusValue = 'OPTED_IN' | 'OPTED_OUT' | 'UNKNOWN';
+
+export function resolveEffectiveMarketingConsent<T extends ConsentStatusValue>(
+  contactConsentStatus: T,
+  consentRecords: ReadonlyArray<{ purpose: string; status: T }>,
+): T {
+  const latestMarketing = consentRecords.find(
+    (r) => r.purpose === 'whatsapp_marketing' || r.purpose === 'all',
+  );
+  return latestMarketing?.status ?? contactConsentStatus;
+}
+
+export function resolveEffectiveTransactionalConsent<T extends ConsentStatusValue>(
+  consentRecords: ReadonlyArray<{ purpose: string; status: T }>,
+): T | undefined {
+  const latestTransactional = consentRecords.find(
+    (r) =>
+      r.purpose === 'whatsapp_transactional' ||
+      r.purpose === 'whatsapp_utility' ||
+      r.purpose === 'all',
+  );
+  return latestTransactional?.status;
+}

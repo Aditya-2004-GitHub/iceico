@@ -1,4 +1,11 @@
 import { ConsentStatus, type DatabaseService, Prisma } from '@whatsapp-saas/database';
+import {
+  CONSENT_RECORD_ORDER_BY,
+  MARKETING_CONSENT_PURPOSES,
+  resolveEffectiveMarketingConsent,
+  resolveEffectiveTransactionalConsent,
+  TRANSACTIONAL_CONSENT_PURPOSES,
+} from '@whatsapp-saas/shared-utils';
 import type {
   ConsentRecordDto,
   ContactDto,
@@ -220,7 +227,7 @@ export class ContactsRepository {
             include: { group: { select: { id: true, name: true } } },
           },
           consentRecords: {
-            orderBy: [{ capturedAt: 'desc' }, { createdAt: 'desc' }],
+            orderBy: CONSENT_RECORD_ORDER_BY,
             take: 100,
           },
         },
@@ -230,9 +237,34 @@ export class ContactsRepository {
         throw new NotFoundError('Contact not found');
       }
 
+      const [latestMarketing, latestTransactional] = await Promise.all([
+        tx.consentRecord.findFirst({
+          where: {
+            tenantId,
+            contactId: row.id,
+            purpose: { in: [...MARKETING_CONSENT_PURPOSES] },
+          },
+          orderBy: CONSENT_RECORD_ORDER_BY,
+          select: { purpose: true, status: true },
+        }),
+        tx.consentRecord.findFirst({
+          where: {
+            tenantId,
+            contactId: row.id,
+            purpose: { in: [...TRANSACTIONAL_CONSENT_PURPOSES] },
+          },
+          orderBy: CONSENT_RECORD_ORDER_BY,
+          select: { purpose: true, status: true },
+        }),
+      ]);
+      const suppressionRecords = [
+        ...(latestMarketing ? [latestMarketing] : []),
+        ...(latestTransactional ? [latestTransactional] : []),
+      ];
+
       const contact = mapContactDto(row);
       const consentHistory = row.consentRecords.map(mapConsentRecordDto);
-      const suppression = this.evaluateSuppression(row.id, row.consentStatus, row.consentRecords);
+      const suppression = this.evaluateSuppression(row.id, row.consentStatus, suppressionRecords);
 
       return { contact, consentHistory, suppression };
     });
@@ -376,7 +408,7 @@ export class ContactsRepository {
           },
           consentRecords: {
             where: { purpose: dto.purpose },
-            orderBy: [{ capturedAt: 'desc' }, { createdAt: 'desc' }],
+            orderBy: CONSENT_RECORD_ORDER_BY,
             take: 1,
           },
         },
@@ -484,20 +516,12 @@ export class ContactsRepository {
     consentStatus: ConsentStatus,
     records: Array<{ purpose: string; status: ConsentStatus }> = [],
   ): ContactSuppressionDto {
-    const latestMarketing = records.find(
-      (r) => r.purpose === 'whatsapp_marketing' || r.purpose === 'all',
-    );
-    const latestTransactional = records.find(
-      (r) =>
-        r.purpose === 'whatsapp_transactional' ||
-        r.purpose === 'whatsapp_utility' ||
-        r.purpose === 'all',
-    );
+    const marketingStatus = resolveEffectiveMarketingConsent(consentStatus, records);
+    const transactionalStatus = resolveEffectiveTransactionalConsent(records);
 
-    const marketingStatus = latestMarketing?.status ?? consentStatus;
     const marketingAllowed = marketingStatus === ConsentStatus.OPTED_IN;
-    const transactionalAllowed = latestTransactional
-      ? latestTransactional.status !== ConsentStatus.OPTED_OUT
+    const transactionalAllowed = transactionalStatus
+      ? transactionalStatus !== ConsentStatus.OPTED_OUT
       : true;
 
     let reason: string;
@@ -533,17 +557,36 @@ export class ContactsRepository {
         select: {
           id: true,
           consentStatus: true,
-          consentRecords: {
-            orderBy: [{ capturedAt: 'desc' }, { createdAt: 'desc' }],
-            take: 50,
-            select: { purpose: true, status: true },
-          },
         },
       });
       if (!contact) {
         throw new NotFoundError('Contact not found');
       }
-      return this.evaluateSuppression(contact.id, contact.consentStatus, contact.consentRecords);
+      const [latestMarketing, latestTransactional] = await Promise.all([
+        tx.consentRecord.findFirst({
+          where: {
+            tenantId,
+            contactId,
+            purpose: { in: [...MARKETING_CONSENT_PURPOSES] },
+          },
+          orderBy: CONSENT_RECORD_ORDER_BY,
+          select: { purpose: true, status: true },
+        }),
+        tx.consentRecord.findFirst({
+          where: {
+            tenantId,
+            contactId,
+            purpose: { in: [...TRANSACTIONAL_CONSENT_PURPOSES] },
+          },
+          orderBy: CONSENT_RECORD_ORDER_BY,
+          select: { purpose: true, status: true },
+        }),
+      ]);
+      const records = [
+        ...(latestMarketing ? [latestMarketing] : []),
+        ...(latestTransactional ? [latestTransactional] : []),
+      ];
+      return this.evaluateSuppression(contact.id, contact.consentStatus, records);
     });
   }
 

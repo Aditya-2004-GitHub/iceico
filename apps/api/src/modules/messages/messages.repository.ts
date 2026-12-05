@@ -28,6 +28,13 @@ import type {
   SendTemplateMessageDto,
   SendTextMessageDto,
 } from './messages.schema.js';
+import {
+  CONSENT_RECORD_ORDER_BY,
+  MARKETING_CONSENT_PURPOSES,
+  resolveEffectiveMarketingConsent,
+  resolveEffectiveTransactionalConsent,
+  TRANSACTIONAL_CONSENT_PURPOSES,
+} from '@whatsapp-saas/shared-utils';
 
 function isUniqueConstraintError(err: unknown): boolean {
   return err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002';
@@ -117,10 +124,10 @@ export function evaluateOutboundConsent(params: {
   consentRecords: Array<{ purpose: string; status: ConsentStatus }>;
 }): void {
   if (params.purpose === 'whatsapp_marketing') {
-    const latestMarketing = params.consentRecords.find(
-      (r) => r.purpose === 'whatsapp_marketing' || r.purpose === 'all',
+    const effective = resolveEffectiveMarketingConsent(
+      params.contactConsentStatus,
+      params.consentRecords,
     );
-    const effective = latestMarketing?.status ?? params.contactConsentStatus;
     if (effective === ConsentStatus.OPTED_OUT) {
       throw new AppError(
         422,
@@ -138,13 +145,8 @@ export function evaluateOutboundConsent(params: {
     return;
   }
 
-  const latestTransactional = params.consentRecords.find(
-    (r) =>
-      r.purpose === 'whatsapp_transactional' ||
-      r.purpose === 'whatsapp_utility' ||
-      r.purpose === 'all',
-  );
-  if (latestTransactional?.status === ConsentStatus.OPTED_OUT) {
+  const latestTransactionalStatus = resolveEffectiveTransactionalConsent(params.consentRecords);
+  if (latestTransactionalStatus === ConsentStatus.OPTED_OUT) {
     throw new AppError(
       422,
       'RECIPIENT_OPTED_OUT',
@@ -181,12 +183,17 @@ export class MessagesRepository {
           }
         }
 
+        const relevantPurposes =
+          params.dto.purpose === 'whatsapp_marketing'
+            ? [...MARKETING_CONSENT_PURPOSES]
+            : [...TRANSACTIONAL_CONSENT_PURPOSES];
         const contact = await tx.contact.findFirst({
           where: { id: params.dto.contactId, tenantId: params.tenantId, deletedAt: null },
           include: {
             consentRecords: {
-              orderBy: [{ capturedAt: 'desc' }, { createdAt: 'desc' }],
-              take: 50,
+              where: { purpose: { in: relevantPurposes } },
+              orderBy: CONSENT_RECORD_ORDER_BY,
+              take: 1,
               select: { purpose: true, status: true },
             },
           },
@@ -378,12 +385,11 @@ export class MessagesRepository {
 
         const contact = await tx.contact.findFirst({
           where: { id: params.dto.contactId, tenantId: params.tenantId, deletedAt: null },
-          include: {
-            consentRecords: {
-              orderBy: [{ capturedAt: 'desc' }, { createdAt: 'desc' }],
-              take: 50,
-              select: { purpose: true, status: true },
-            },
+          select: {
+            id: true,
+            name: true,
+            phoneE164: true,
+            consentStatus: true,
           },
         });
         if (!contact) {
@@ -405,11 +411,24 @@ export class MessagesRepository {
         }
 
         const effectivePurpose = params.dto.purpose ?? inferPurposeFromCategory(template.category);
+        const relevantPurposes =
+          effectivePurpose === 'whatsapp_marketing'
+            ? [...MARKETING_CONSENT_PURPOSES]
+            : [...TRANSACTIONAL_CONSENT_PURPOSES];
+        const latestConsent = await tx.consentRecord.findFirst({
+          where: {
+            tenantId: params.tenantId,
+            contactId: contact.id,
+            purpose: { in: relevantPurposes },
+          },
+          orderBy: CONSENT_RECORD_ORDER_BY,
+          select: { purpose: true, status: true },
+        });
 
         evaluateOutboundConsent({
           purpose: effectivePurpose,
           contactConsentStatus: contact.consentStatus,
-          consentRecords: contact.consentRecords,
+          consentRecords: latestConsent ? [latestConsent] : [],
         });
 
         const phone = params.dto.phoneNumberId

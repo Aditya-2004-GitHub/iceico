@@ -319,6 +319,59 @@ export type CampaignRecipientStatusDto =
   | 'UNKNOWN'
   | 'CANCELLED';
 
+export type CampaignMaterializationStatusDto =
+  'NOT_STARTED' | 'IN_PROGRESS' | 'COMPLETED' | 'FAILED';
+
+export type CampaignExclusionReasonDto =
+  'INVALID_PHONE' | 'ARCHIVED_CONTACT' | 'CONSENT_OPTED_OUT' | 'CONSENT_UNKNOWN';
+
+export interface CampaignRecipientSnapshotV1 {
+  version: 1;
+  contactId: string;
+  phoneE164: string;
+  displayName: string | null;
+  attributes: Record<string, unknown>;
+  sourceGroupIds: string[];
+  consentStatusAtSnapshot: ContactConsentStatus;
+  capturedAt: string;
+}
+
+export interface CampaignAudienceSummaryDto {
+  selectedCount: number;
+  deduplicatedCount: number;
+  duplicateCount: number;
+  eligibleCount: number;
+  excludedCount: number;
+  materializedCount: number;
+  batchCount: number;
+  exclusionsByReason: Record<CampaignExclusionReasonDto, number>;
+}
+
+export interface CampaignAudiencePreviewDto extends CampaignAudienceSummaryDto {
+  campaignId: string;
+  groupIds: string[];
+}
+
+export interface CampaignAudienceStatusDto {
+  campaignId: string;
+  materializationStatus: CampaignMaterializationStatusDto;
+  materializedAt: string | null;
+  materializationLeaseExpiresAt: string | null;
+  materializationError: string | null;
+  summary: CampaignAudienceSummaryDto | null;
+}
+
+export interface CampaignAudienceExclusionDto {
+  id: string;
+  tenantId: string;
+  campaignId: string;
+  contactId: string;
+  reason: CampaignExclusionReasonDto;
+  detail: string | null;
+  snapshot: CampaignRecipientSnapshotV1 | Record<string, unknown>;
+  createdAt: string;
+}
+
 export interface CampaignDto {
   id: string;
   tenantId: string;
@@ -330,6 +383,9 @@ export interface CampaignDto {
   templateName: string | null;
   templateLanguage: string | null;
   config: Record<string, unknown>;
+  materializationStatus: CampaignMaterializationStatusDto;
+  materializedAt: string | null;
+  audienceSummary: CampaignAudienceSummaryDto | null;
   scheduledAt: string | null;
   startedAt: string | null;
   completedAt: string | null;
@@ -340,15 +396,25 @@ export interface CampaignDto {
   updatedAt: string;
 }
 
+/**
+ * Live contact metadata retained strictly for UI convenience.
+ * Authoritative historical campaign values live in `snapshot`.
+ */
+export interface CampaignRecipientLiveContactDto {
+  name: string | null;
+  phoneE164: string;
+  consentStatus: ContactConsentStatus;
+}
+
 export interface CampaignRecipientDto {
   id: string;
   tenantId: string;
   campaignId: string;
   contactId: string;
-  contactName: string | null;
-  contactPhoneE164: string;
-  contactConsentStatus: ContactConsentStatus;
   status: CampaignRecipientStatusDto;
+  snapshotVersion: number;
+  snapshot: CampaignRecipientSnapshotV1 | Record<string, unknown>;
+  liveContact: CampaignRecipientLiveContactDto;
   messageId: string | null;
   errorCode: string | null;
   failureMessage: string | null;

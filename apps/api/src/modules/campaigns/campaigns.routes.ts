@@ -14,8 +14,10 @@ import { CampaignsRepository } from './campaigns.repository.js';
 import { CampaignsService } from './campaigns.service.js';
 import { CampaignsController } from './campaigns.controller.js';
 import {
+  audienceSelectionSchema,
   campaignIdParamSchema,
   createCampaignSchema,
+  listCampaignExclusionsQuerySchema,
   listCampaignRecipientsQuerySchema,
   listCampaignsQuerySchema,
   updateCampaignSchema,
@@ -88,6 +90,39 @@ export function createCampaignsRouter(
     requirePermission('campaigns:read'),
     validateParams(campaignIdParamSchema),
     controller.getStats,
+  );
+
+  router.post(
+    '/:campaignId/audience/preview',
+    requirePermission('campaigns:read'),
+    requireCsrf,
+    validateParams(campaignIdParamSchema),
+    validateBody(audienceSelectionSchema),
+    controller.previewAudience,
+  );
+
+  router.post(
+    '/:campaignId/audience/materialize',
+    requirePermission('campaigns:write'),
+    requireCsrf,
+    validateParams(campaignIdParamSchema),
+    validateBody(audienceSelectionSchema),
+    controller.materializeAudience,
+  );
+
+  router.get(
+    '/:campaignId/audience',
+    requirePermission('campaigns:read'),
+    validateParams(campaignIdParamSchema),
+    controller.getAudienceStatus,
+  );
+
+  router.get(
+    '/:campaignId/exclusions',
+    requirePermission('campaigns:read'),
+    validateParams(campaignIdParamSchema),
+    validateQuery(listCampaignExclusionsQuerySchema),
+    controller.listExclusions,
   );
 
   return router;

@@ -6,6 +6,13 @@ import {
   MessageType,
 } from '@whatsapp-saas/database';
 import { QUEUE_NAMES } from '@whatsapp-saas/shared-config';
+import {
+  CONSENT_RECORD_ORDER_BY,
+  MARKETING_CONSENT_PURPOSES,
+  resolveEffectiveMarketingConsent,
+  resolveEffectiveTransactionalConsent,
+  TRANSACTIONAL_CONSENT_PURPOSES,
+} from '@whatsapp-saas/shared-utils';
 import type { OutboundMessageJobPayload } from '@whatsapp-saas/shared-types';
 import type { WorkerLogger } from '../logger.js';
 import {
@@ -52,20 +59,12 @@ function isConsentAllowed(
   records: Array<{ purpose: string; status: ConsentStatus }>,
 ): boolean {
   if (purpose === 'whatsapp_marketing') {
-    const latestMarketing = records.find(
-      (r) => r.purpose === 'whatsapp_marketing' || r.purpose === 'all',
+    return (
+      resolveEffectiveMarketingConsent(contactConsentStatus, records) === ConsentStatus.OPTED_IN
     );
-    const effective = latestMarketing?.status ?? contactConsentStatus;
-    return effective === ConsentStatus.OPTED_IN;
   }
 
-  const latestTxn = records.find(
-    (r) =>
-      r.purpose === 'whatsapp_transactional' ||
-      r.purpose === 'whatsapp_utility' ||
-      r.purpose === 'all',
-  );
-  return latestTxn?.status !== ConsentStatus.OPTED_OUT;
+  return resolveEffectiveTransactionalConsent(records) !== ConsentStatus.OPTED_OUT;
 }
 
 export async function processOutboundMessageJob(
@@ -104,8 +103,16 @@ export async function processOutboundMessageJob(
         contact: {
           include: {
             consentRecords: {
-              orderBy: [{ capturedAt: 'desc' }, { createdAt: 'desc' }],
-              take: 50,
+              where: {
+                purpose: {
+                  in:
+                    jobData.purpose === 'whatsapp_marketing'
+                      ? [...MARKETING_CONSENT_PURPOSES]
+                      : [...TRANSACTIONAL_CONSENT_PURPOSES],
+                },
+              },
+              orderBy: CONSENT_RECORD_ORDER_BY,
+              take: 1,
               select: { purpose: true, status: true },
             },
           },
