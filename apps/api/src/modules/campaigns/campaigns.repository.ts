@@ -79,6 +79,8 @@ export const INTERNAL_CAMPAIGN_STATUS_TRANSITIONS: Record<string, Set<string>> =
 const PUBLIC_CAMPAIGN_STATUS_TRANSITIONS: Record<string, Set<string>> = {
   DRAFT: new Set(['DRAFT', 'SCHEDULED', 'CANCELLED']),
   SCHEDULED: new Set(['SCHEDULED', 'CANCELLED']),
+  QUEUED: new Set(['CANCELLED']),
+  RUNNING: new Set(['CANCELLED']),
 };
 
 function toRecord(json: Prisma.JsonValue): Record<string, unknown> {
@@ -393,14 +395,34 @@ export class CampaignsRepository {
           ...(dto.config !== undefined ? { configJson: dto.config as Prisma.InputJsonValue } : {}),
           ...(dto.scheduledAt !== undefined ? { scheduledAt: nextScheduledAt } : {}),
           status: nextStatus,
-          ...(nextStatus === CampaignStatus.CANCELLED && !existing.cancelledAt
-            ? { cancelledAt: now }
+          ...(nextStatus === CampaignStatus.CANCELLED
+            ? {
+                ...(existing.cancelledAt ? {} : { cancelledAt: now }),
+                dispatchOwnerId: null,
+                dispatchLeaseExpiresAt: null,
+              }
             : {}),
           updatedByUserId: actorUserId,
         },
       });
       if (conditionalUpdate.count !== 1) {
         throw new ConflictError('Campaign status changed concurrently; retry request');
+      }
+
+      if (nextStatus === CampaignStatus.CANCELLED) {
+        await tx.campaignRecipient.updateMany({
+          where: {
+            tenantId,
+            campaignId: existing.id,
+            status: { in: [CampaignRecipientStatus.PENDING, CampaignRecipientStatus.QUEUED] },
+            messageId: null,
+          },
+          data: {
+            status: CampaignRecipientStatus.CANCELLED,
+            errorCode: 'CAMPAIGN_CANCELLED',
+            failureMessage: 'Campaign was cancelled by user',
+          },
+        });
       }
 
       const updated = await tx.campaign.findUniqueOrThrow({

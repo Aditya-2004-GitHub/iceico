@@ -1,7 +1,9 @@
 import 'dotenv/config';
 import { Redis } from 'ioredis';
-import type { ConnectionOptions } from 'bullmq';
+import { Queue, type ConnectionOptions } from 'bullmq';
 import { getSharedDatabaseService } from '@whatsapp-saas/database';
+import { QUEUE_NAMES } from '@whatsapp-saas/shared-config';
+import type { OutboundMessageJobPayload } from '@whatsapp-saas/shared-types';
 import { parseWorkerEnv } from './config/env.js';
 import { createWorkerLogger } from './logger.js';
 import { registerBootstrapWorker } from './queues/bootstrap.queue.js';
@@ -80,11 +82,30 @@ async function bootstrap(): Promise<void> {
     tenantRateLimiter,
     realtimePublisher,
   );
+  const campaignOutboundQueue = new Queue<OutboundMessageJobPayload>(
+    QUEUE_NAMES.OUTBOUND_MESSAGES,
+    {
+      connection: redis as unknown as ConnectionOptions,
+      defaultJobOptions: {
+        attempts: 5,
+        backoff: { type: 'exponential', delay: 2_000 },
+        removeOnComplete: { count: 1000 },
+        removeOnFail: { count: 5000 },
+      },
+    },
+  );
   const campaignDispatch = registerCampaignDispatchWorker(
     redis as unknown as ConnectionOptions,
     db,
     env.WORKER_CONCURRENCY,
     logger,
+    {
+      enqueue: async (payload, options) => {
+        await campaignOutboundQueue.add('send-whatsapp-message', payload, {
+          jobId: options?.jobId ?? `out-msg-${payload.messageId}`,
+        });
+      },
+    },
   );
 
   let shuttingDown = false;
@@ -109,6 +130,7 @@ async function bootstrap(): Promise<void> {
         campaignDispatch.worker.close(),
       ]);
       await campaignDispatch.closeQueue();
+      await campaignOutboundQueue.close();
       await redis.quit();
       await db.disconnect();
       logger.info('Worker shut down cleanly');

@@ -26,12 +26,23 @@ jobs:
           --health-timeout=5s
           --health-retries=5
 
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+
     env:
       DATABASE_URL: postgresql://whatsapp_saas:ci_test_password@localhost:5432/whatsapp_saas_test?schema=public
       APP_DATABASE_URL: postgresql://app_user:ci_app_user_test_password@localhost:5432/whatsapp_saas_test?schema=public
       AUTH_DATABASE_URL: postgresql://auth_system_user:ci_auth_system_test_password@localhost:5432/whatsapp_saas_test?schema=public
       INGEST_DATABASE_URL: postgresql://webhook_ingest_user:ci_ingest_test_password@localhost:5432/whatsapp_saas_test?schema=public
       PLATFORM_ADMIN_DATABASE_URL: postgresql://platform_admin_user:ci_platform_admin_test_password@localhost:5432/whatsapp_saas_test?schema=public
+      REDIS_URL: redis://127.0.0.1:6379
 
     steps:
       - name: Checkout repository

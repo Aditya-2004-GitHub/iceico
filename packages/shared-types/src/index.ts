@@ -441,8 +441,9 @@ export interface CampaignDispatchJobPayload {
   tenantId: string;
   dispatchGeneration: number;
   cursorId?: string | null;
+  sendCursorId?: string | null;
   batchSize?: number;
-  trigger?: 'manual' | 'continuation' | 'recovery';
+  trigger?: 'manual' | 'continuation' | 'send_continuation' | 'recovery';
 }
 
 export interface CampaignDispatchResultDto {

@@ -86,6 +86,7 @@ export interface WorkerMetaSender {
     to: string;
     body: string;
     previewUrl?: boolean;
+    bizOpaqueCallbackData?: string;
   }) => Promise<{ messageId: string }>;
   sendTemplateMessage: (input: {
     phoneNumberId: string;
@@ -94,6 +95,7 @@ export interface WorkerMetaSender {
     templateName: string;
     languageCode: string;
     components?: unknown[];
+    bizOpaqueCallbackData?: string;
   }) => Promise<{ messageId: string }>;
 }
 
@@ -205,6 +207,9 @@ export function createWorkerMetaSender(
         to: input.to,
         type: 'text',
         text: { preview_url: Boolean(input.previewUrl), body: input.body },
+        ...(input.bizOpaqueCallbackData
+          ? { biz_opaque_callback_data: input.bizOpaqueCallbackData }
+          : {}),
       }),
     sendTemplateMessage: (input) => {
       const tpl: Record<string, unknown> = {
@@ -219,6 +224,9 @@ export function createWorkerMetaSender(
         to: input.to,
         type: 'template',
         template: tpl,
+        ...(input.bizOpaqueCallbackData
+          ? { biz_opaque_callback_data: input.bizOpaqueCallbackData }
+          : {}),
       });
     },
   };

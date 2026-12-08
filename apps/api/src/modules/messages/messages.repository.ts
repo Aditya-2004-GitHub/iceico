@@ -1,4 +1,6 @@
 import {
+  CampaignRecipientStatus,
+  CampaignStatus,
   ConsentStatus,
   ConversationStatus,
   type DatabaseService,
@@ -29,6 +31,7 @@ import type {
   SendTextMessageDto,
 } from './messages.schema.js';
 import {
+  canAdvanceCampaignRecipientStatus,
   CONSENT_RECORD_ORDER_BY,
   MARKETING_CONSENT_PURPOSES,
   resolveEffectiveMarketingConsent,
@@ -729,6 +732,13 @@ export class MessagesRepository {
                 source: 'recovery',
               },
             });
+            await this.syncCampaignRecipientFromRecovery(
+              tx,
+              tenantId,
+              stale.id,
+              CampaignRecipientStatus.SENT,
+              { sentAt: new Date() },
+            );
             reclaimed += 1;
           }
         } else {
@@ -755,6 +765,17 @@ export class MessagesRepository {
                 source: 'recovery',
               },
             });
+            await this.syncCampaignRecipientFromRecovery(
+              tx,
+              tenantId,
+              stale.id,
+              CampaignRecipientStatus.UNKNOWN,
+              {
+                errorCode: 'WORKER_CRASH_AMBIGUOUS',
+                failureMessage:
+                  'Worker crashed or timed out while processing; delivery state is ambiguous and not auto-retried',
+              },
+            );
             reclaimed += 1;
           }
         }
@@ -801,5 +822,61 @@ export class MessagesRepository {
     }
 
     return { recovered, staleReclaimed, failed };
+  }
+
+  private async syncCampaignRecipientFromRecovery(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    messageId: string,
+    targetStatus: CampaignRecipientStatus,
+    details: { sentAt?: Date; errorCode?: string; failureMessage?: string },
+  ): Promise<void> {
+    const rec = await tx.campaignRecipient.findFirst({
+      where: { tenantId, messageId },
+      select: { id: true, campaignId: true, status: true },
+    });
+    if (!rec || !canAdvanceCampaignRecipientStatus(rec.status, targetStatus)) {
+      return;
+    }
+    const upd = await tx.campaignRecipient.updateMany({
+      where: { id: rec.id, tenantId, status: rec.status },
+      data: {
+        status: targetStatus,
+        ...(details.sentAt ? { sentAt: details.sentAt } : {}),
+        ...(details.errorCode !== undefined ? { errorCode: details.errorCode } : {}),
+        ...(details.failureMessage !== undefined ? { failureMessage: details.failureMessage } : {}),
+      },
+    });
+    if (upd.count === 1) {
+      const remaining = await tx.campaignRecipient.count({
+        where: {
+          tenantId,
+          campaignId: rec.campaignId,
+          status: {
+            in: [
+              CampaignRecipientStatus.PENDING,
+              CampaignRecipientStatus.QUEUED,
+              CampaignRecipientStatus.PROCESSING,
+            ],
+          },
+        },
+      });
+      if (remaining === 0) {
+        await tx.campaign.updateMany({
+          where: {
+            id: rec.campaignId,
+            tenantId,
+            status: CampaignStatus.RUNNING,
+            dispatchPreparedAt: { not: null },
+          },
+          data: {
+            status: CampaignStatus.COMPLETED,
+            completedAt: new Date(),
+            dispatchOwnerId: null,
+            dispatchLeaseExpiresAt: null,
+          },
+        });
+      }
+    }
   }
 }

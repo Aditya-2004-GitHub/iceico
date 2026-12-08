@@ -5,6 +5,7 @@ import type {
   CampaignAudiencePreviewDto,
   CampaignAudienceStatusDto,
   CampaignAudienceSummaryDto,
+  CampaignDispatchResultDto,
   CampaignDto,
   CampaignRecipientDto,
   CampaignStatsDto,
@@ -122,6 +123,15 @@ export class CampaignsApiService {
   delete(campaignId: string): Observable<{ deleted: boolean; id: string }> {
     return this.http
       .delete<ApiSuccessEnvelope<{ deleted: boolean; id: string }>>(`${this.baseUrl}/${campaignId}`)
+      .pipe(map((res) => res.data));
+  }
+
+  dispatch(campaignId: string, batchSize = 100): Observable<CampaignDispatchResultDto> {
+    return this.http
+      .post<ApiSuccessEnvelope<CampaignDispatchResultDto>>(
+        `${this.baseUrl}/${campaignId}/dispatch`,
+        { batchSize },
+      )
       .pipe(map((res) => res.data));
   }
 

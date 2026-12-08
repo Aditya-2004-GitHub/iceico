@@ -1,5 +1,7 @@
 import { DelayedError, UnrecoverableError, Worker, type ConnectionOptions } from 'bullmq';
 import {
+  CampaignRecipientStatus,
+  CampaignStatus,
   ConsentStatus,
   type DatabaseService,
   MessageStatus,
@@ -21,13 +23,15 @@ import {
   type WorkerRealtimePublisher,
 } from '../realtime/outbox-publisher.js';
 import { runWithWorkerTenantContext } from './bootstrap.queue.js';
+import { syncCampaignRecipientFromMessageOutcome } from './campaign-recipient-sync.js';
 import {
   decryptWorkerMetaCredential,
   WorkerMetaSendError,
   type WorkerMetaSender,
 } from '../meta/meta-sender.js';
 
-export type OutboundProcessOutcome = 'sent' | 'cancelled_consent' | 'skipped_idempotent';
+export type OutboundProcessOutcome =
+  'sent' | 'cancelled_consent' | 'cancelled_campaign' | 'skipped_idempotent';
 
 export class RateLimitDeferredError extends Error {
   constructor(public readonly delayMs = 5_000) {
@@ -169,6 +173,17 @@ export async function processOutboundMessageJob(
           source: 'worker_consent_recheck',
         },
       });
+      await syncCampaignRecipientFromMessageOutcome(
+        tx,
+        jobData.tenantId,
+        claimed.id,
+        MessageStatus.CANCELLED,
+        {
+          overrideStatus: CampaignRecipientStatus.SKIPPED,
+          errorCode: 'CONSENT_REVOKED',
+          failureMessage: 'Recipient consent no longer permits sending this message',
+        },
+      );
       return [
         await tx.outboxEvent.create({
           data: buildWorkerOutboxCreateInput(
@@ -196,6 +211,87 @@ export async function processOutboundMessageJob(
       'Cancelled outbound message due to consent recheck',
     );
     return { outcome: 'cancelled_consent' };
+  }
+
+  const payload =
+    typeof claimed.payloadJson === 'object' &&
+    claimed.payloadJson !== null &&
+    !Array.isArray(claimed.payloadJson)
+      ? (claimed.payloadJson as Record<string, unknown>)
+      : {};
+
+  // 1b. If linked to a campaign, verify campaign has not been cancelled
+  if (typeof payload['campaignId'] === 'string') {
+    const campaignId = payload['campaignId'];
+    const campaignCancelled = await runWithWorkerTenantContext(db, jobData.tenantId, async (tx) => {
+      const camp = await tx.campaign.findFirst({
+        where: { id: campaignId, tenantId: jobData.tenantId },
+        select: { status: true },
+      });
+      if (camp?.status !== CampaignStatus.CANCELLED && camp?.status !== CampaignStatus.CANCELED) {
+        return null;
+      }
+      const updated = await tx.message.update({
+        where: { id: claimed.id },
+        data: {
+          status: MessageStatus.CANCELLED,
+          cancelledAt: new Date(),
+          processingStartedAt: null,
+          failureCode: 'CAMPAIGN_CANCELLED',
+          failureMessage: 'Campaign was cancelled before outbound message dispatch',
+        },
+        select: {
+          id: true,
+          conversationId: true,
+          status: true,
+          cancelledAt: true,
+          failureCode: true,
+          failureMessage: true,
+        },
+      });
+      await tx.messageEvent.create({
+        data: {
+          tenantId: jobData.tenantId,
+          messageId: claimed.id,
+          previousStatus: MessageStatus.PROCESSING,
+          eventType: MessageStatus.CANCELLED,
+          source: 'worker_campaign_cancel',
+        },
+      });
+      await syncCampaignRecipientFromMessageOutcome(
+        tx,
+        jobData.tenantId,
+        claimed.id,
+        MessageStatus.CANCELLED,
+        {
+          errorCode: 'CAMPAIGN_CANCELLED',
+          failureMessage: 'Campaign was cancelled before outbound message dispatch',
+        },
+      );
+      return [
+        await tx.outboxEvent.create({
+          data: buildWorkerOutboxCreateInput(
+            jobData.tenantId,
+            'message.status.updated',
+            updated.id,
+            {
+              conversationId: updated.conversationId,
+              messageId: updated.id,
+              status: updated.status,
+              cancelledAt: updated.cancelledAt?.toISOString() ?? null,
+              failureCode: updated.failureCode,
+              failureMessage: updated.failureMessage,
+            },
+          ),
+        }),
+      ];
+    });
+    if (campaignCancelled) {
+      if (realtimePublisher) {
+        await realtimePublisher.publishOutboxEvents(jobData.tenantId, campaignCancelled);
+      }
+      return { outcome: 'cancelled_campaign' };
+    }
   }
 
   // 2. Per-tenant rate control (retries do not bypass rate limits; Redis failures fail safely)
@@ -265,12 +361,6 @@ export async function processOutboundMessageJob(
   }
 
   const recipientDigits = claimed.contact.phoneE164.replace(/^\+/, '');
-  const payload =
-    typeof claimed.payloadJson === 'object' &&
-    claimed.payloadJson !== null &&
-    !Array.isArray(claimed.payloadJson)
-      ? (claimed.payloadJson as Record<string, unknown>)
-      : {};
 
   let acceptedResponse: { messageId: string } | null = null;
   try {
@@ -283,6 +373,7 @@ export async function processOutboundMessageJob(
             templateName: claimed.templateName ?? String(payload['templateName'] ?? ''),
             languageCode: claimed.templateLanguage ?? String(payload['languageCode'] ?? ''),
             components: Array.isArray(payload['components']) ? payload['components'] : undefined,
+            bizOpaqueCallbackData: claimed.id,
           })
         : await sender.sendTextMessage({
             phoneNumberId: claimed.phoneNumber.metaPhoneNumberId,
@@ -290,10 +381,22 @@ export async function processOutboundMessageJob(
             to: recipientDigits,
             body: String(payload['body'] ?? ''),
             previewUrl: Boolean(payload['previewUrl']),
+            bizOpaqueCallbackData: claimed.id,
           });
 
     const response = acceptedResponse;
     const sentOutbox = await runWithWorkerTenantContext(db, jobData.tenantId, async (tx) => {
+      const current = await tx.message.findUniqueOrThrow({
+        where: { id: claimed.id },
+        select: { status: true },
+      });
+      if (current.status !== MessageStatus.PROCESSING) {
+        await tx.message.updateMany({
+          where: { id: claimed.id, tenantId: jobData.tenantId, metaMessageId: null },
+          data: { metaMessageId: response.messageId, processingStartedAt: null },
+        });
+        return [];
+      }
       const updated = await tx.message.update({
         where: { id: claimed.id },
         data: {
@@ -316,6 +419,17 @@ export async function processOutboundMessageJob(
           providerEventId: `${response.messageId}:accepted`,
         },
       });
+      await syncCampaignRecipientFromMessageOutcome(
+        tx,
+        jobData.tenantId,
+        claimed.id,
+        MessageStatus.SENT,
+        {
+          timestamp: updated.sentAt ?? new Date(),
+          errorCode: null,
+          failureMessage: null,
+        },
+      );
       return [
         await tx.outboxEvent.create({
           data: buildWorkerOutboxCreateInput(
@@ -333,7 +447,7 @@ export async function processOutboundMessageJob(
         }),
       ];
     });
-    if (realtimePublisher) {
+    if (realtimePublisher && sentOutbox.length > 0) {
       await realtimePublisher.publishOutboxEvents(jobData.tenantId, sentOutbox);
     }
 
@@ -469,6 +583,16 @@ async function markAmbiguousOutcome(
           source: 'worker_ambiguous',
         },
       });
+      await syncCampaignRecipientFromMessageOutcome(
+        tx,
+        tenantId,
+        messageId,
+        MessageStatus.UNKNOWN,
+        {
+          errorCode: failureCode.slice(0, 64),
+          failureMessage: sanitizeFailureMessage(failureMessage),
+        },
+      );
       return [
         await tx.outboxEvent.create({
           data: buildWorkerOutboxCreateInput(tenantId, 'message.status.updated', updated.id, {
@@ -525,6 +649,11 @@ async function markPermanentFailure(
           eventType: MessageStatus.FAILED,
           source: 'worker_failure',
         },
+      });
+      await syncCampaignRecipientFromMessageOutcome(tx, tenantId, messageId, MessageStatus.FAILED, {
+        timestamp: updated.failedAt ?? new Date(),
+        errorCode: failureCode.slice(0, 64),
+        failureMessage: sanitizeFailureMessage(failureMessage),
       });
       return [
         await tx.outboxEvent.create({

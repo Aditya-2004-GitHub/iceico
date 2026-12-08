@@ -65,3 +65,44 @@ export function resolveEffectiveTransactionalConsent<T extends ConsentStatusValu
   );
   return latestTransactional?.status;
 }
+
+export const CAMPAIGN_RECIPIENT_STATUS_RANK: Record<string, number> = {
+  PENDING: 0,
+  QUEUED: 1,
+  PROCESSING: 2,
+  SENT: 3,
+  DELIVERED: 4,
+  READ: 5,
+  FAILED: -1,
+  SKIPPED: -1,
+  CANCELLED: -1,
+  UNKNOWN: -1,
+};
+
+const TERMINAL_RECIPIENT_STATUSES = new Set(['FAILED', 'SKIPPED', 'CANCELLED', 'READ']);
+
+export function canAdvanceCampaignRecipientStatus(
+  currentStatus: string,
+  nextStatus: string,
+): boolean {
+  if (TERMINAL_RECIPIENT_STATUSES.has(currentStatus)) {
+    return false;
+  }
+  if (currentStatus === nextStatus) {
+    return false;
+  }
+  if (nextStatus === 'UNKNOWN') {
+    return (
+      currentStatus === 'PENDING' || currentStatus === 'QUEUED' || currentStatus === 'PROCESSING'
+    );
+  }
+  if (nextStatus === 'FAILED' || nextStatus === 'CANCELLED' || nextStatus === 'SKIPPED') {
+    return currentStatus !== 'DELIVERED' && currentStatus !== 'READ';
+  }
+  if (currentStatus === 'UNKNOWN') {
+    return nextStatus === 'SENT' || nextStatus === 'DELIVERED' || nextStatus === 'READ';
+  }
+  const currentRank = CAMPAIGN_RECIPIENT_STATUS_RANK[currentStatus] ?? -1;
+  const nextRank = CAMPAIGN_RECIPIENT_STATUS_RANK[nextStatus] ?? -1;
+  return nextRank > currentRank;
+}

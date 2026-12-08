@@ -19,6 +19,7 @@ import {
   type WorkerRealtimePublisher,
 } from '../realtime/outbox-publisher.js';
 import { runWithWorkerTenantContext } from './bootstrap.queue.js';
+import { syncCampaignRecipientFromMessageOutcome } from './campaign-recipient-sync.js';
 
 const STATUS_RANK: Record<MessageStatus, number> = {
   QUEUED: 0,
@@ -97,10 +98,24 @@ async function applyStatusWebhook(
 
   const outboxEvents = await runWithWorkerTenantContext(db, tenantId, async (tx) => {
     const events: WorkerOutboxRecord[] = [];
-    const message = await tx.message.findFirst({
+    let message = await tx.message.findFirst({
       where: { metaMessageId, tenantId },
-      select: { id: true, status: true, conversationId: true },
+      select: { id: true, status: true, conversationId: true, metaMessageId: true },
     });
+
+    const opaqueId =
+      typeof st['biz_opaque_callback_data'] === 'string'
+        ? st['biz_opaque_callback_data'].trim()
+        : '';
+    if (
+      !message &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(opaqueId)
+    ) {
+      message = await tx.message.findFirst({
+        where: { id: opaqueId, tenantId },
+        select: { id: true, status: true, conversationId: true, metaMessageId: true },
+      });
+    }
 
     if (!message) {
       logger.info(
@@ -134,12 +149,15 @@ async function applyStatusWebhook(
     const currentRank = STATUS_RANK[message.status] ?? -1;
     const nextRank = STATUS_RANK[nextStatus] ?? -1;
 
-    // Monotonic progression: never regress READ -> DELIVERED/SENT; FAILED only before DELIVERED
+    // Monotonic progression: never regress READ -> DELIVERED/SENT; FAILED only before DELIVERED;
+    // UNKNOWN resolves forward to SENT/DELIVERED/READ/FAILED.
     const shouldAdvance =
-      nextStatus === MessageStatus.FAILED
-        ? currentRank < STATUS_RANK[MessageStatus.DELIVERED] &&
-          message.status !== MessageStatus.FAILED
-        : nextRank > currentRank;
+      message.status === MessageStatus.UNKNOWN
+        ? true
+        : nextStatus === MessageStatus.FAILED
+          ? currentRank < STATUS_RANK[MessageStatus.DELIVERED] &&
+            message.status !== MessageStatus.FAILED
+          : nextRank > currentRank;
 
     if (!shouldAdvance) {
       return events;
@@ -149,6 +167,7 @@ async function applyStatusWebhook(
       where: { id: message.id },
       data: {
         status: nextStatus,
+        ...(message.metaMessageId === null ? { metaMessageId } : {}),
         ...(nextStatus === MessageStatus.SENT ? { sentAt: providerTs } : {}),
         ...(nextStatus === MessageStatus.DELIVERED ? { deliveredAt: providerTs } : {}),
         ...(nextStatus === MessageStatus.READ ? { readAt: providerTs } : {}),
@@ -177,6 +196,16 @@ async function applyStatusWebhook(
         failureCode: true,
         failureMessage: true,
       },
+    });
+
+    await syncCampaignRecipientFromMessageOutcome(tx, tenantId, updatedMsg.id, nextStatus, {
+      timestamp: providerTs,
+      ...(nextStatus === MessageStatus.FAILED
+        ? {
+            errorCode: updatedMsg.failureCode,
+            failureMessage: updatedMsg.failureMessage,
+          }
+        : { errorCode: null, failureMessage: null }),
     });
 
     events.push(

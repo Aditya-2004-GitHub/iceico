@@ -62,6 +62,17 @@ const EXCLUSION_REASONS: CampaignExclusionReasonDto[] = [
           <i class="fa-solid fa-arrow-left me-1"></i>
           All Campaigns
         </a>
+        @if (campaign()) {
+          <button
+            type="button"
+            class="btn btn-outline-secondary btn-sm"
+            [disabled]="acting()"
+            (click)="refreshAudienceStatus()"
+          >
+            <i class="fa-solid fa-rotate me-1"></i>
+            Refresh Status
+          </button>
+        }
         @if (campaign()?.status === 'DRAFT') {
           <a
             class="btn btn-outline-primary btn-sm"
@@ -254,17 +265,110 @@ const EXCLUSION_REASONS: CampaignExclusionReasonDto[] = [
               <dd class="col-sm-9">{{ campaign()!.updatedAt | date: 'medium' }}</dd>
             </dl>
 
-            <div class="alert alert-light border small mt-3 mb-0">
-              <i class="fa-solid fa-circle-info me-1"></i>
-              Bulk campaign dispatch and delivery analytics are deferred to Phase 10.4. No messages
-              have been dispatched by this screen.
-            </div>
+            @if (campaign()!.dispatchError) {
+              <div class="alert alert-danger small mt-3 mb-0">
+                <i class="fa-solid fa-triangle-exclamation me-1"></i>
+                Dispatch error: {{ campaign()!.dispatchError }}
+              </div>
+            } @else if (campaign()!.status === 'COMPLETED') {
+              <div class="alert alert-success small mt-3 mb-0">
+                <i class="fa-solid fa-circle-check me-1"></i>
+                Campaign dispatch completed. Delivery and read receipts continue updating from Meta
+                webhooks.
+              </div>
+            } @else if (campaign()!.status === 'QUEUED' || campaign()!.status === 'RUNNING') {
+              <div class="alert alert-info small mt-3 mb-0">
+                <i class="fa-solid fa-paper-plane me-1"></i>
+                Campaign is {{ campaign()!.status }} and sending through the WhatsApp outbound
+                pipeline.
+                @if (campaign()!.dispatchPreparedAt) {
+                  (Recipients prepared at {{ campaign()!.dispatchPreparedAt | date: 'short' }}.)
+                }
+              </div>
+            } @else {
+              <div class="alert alert-light border small mt-3 mb-0">
+                <i class="fa-solid fa-circle-info me-1"></i>
+                Materialize an audience and assign an APPROVED template to start sending this
+                campaign.
+              </div>
+            }
           </div>
         </div>
+
+        @if (stats()) {
+          <div class="card border-0 shadow-sm mb-3">
+            <div class="card-body">
+              <h2 class="h6 mb-3">Delivery Progress</h2>
+              <div class="row g-2 text-center">
+                <div class="col-4 col-md-2">
+                  <div class="border rounded p-2">
+                    <div class="small text-muted">Queued</div>
+                    <div class="fw-semibold">{{ stats()!.byStatus['QUEUED'] ?? 0 }}</div>
+                  </div>
+                </div>
+                <div class="col-4 col-md-2">
+                  <div class="border rounded p-2">
+                    <div class="small text-muted">Processing</div>
+                    <div class="fw-semibold">{{ stats()!.byStatus['PROCESSING'] ?? 0 }}</div>
+                  </div>
+                </div>
+                <div class="col-4 col-md-2">
+                  <div class="border rounded p-2">
+                    <div class="small text-muted">Sent</div>
+                    <div class="fw-semibold text-primary">
+                      {{ stats()!.byStatus['SENT'] ?? 0 }}
+                    </div>
+                  </div>
+                </div>
+                <div class="col-4 col-md-2">
+                  <div class="border rounded p-2">
+                    <div class="small text-muted">Delivered</div>
+                    <div class="fw-semibold text-success">
+                      {{ stats()!.byStatus['DELIVERED'] ?? 0 }}
+                    </div>
+                  </div>
+                </div>
+                <div class="col-4 col-md-2">
+                  <div class="border rounded p-2">
+                    <div class="small text-muted">Read</div>
+                    <div class="fw-semibold text-success">
+                      {{ stats()!.byStatus['READ'] ?? 0 }}
+                    </div>
+                  </div>
+                </div>
+                <div class="col-4 col-md-2">
+                  <div class="border rounded p-2">
+                    <div class="small text-muted">Failed / Skipped</div>
+                    <div class="fw-semibold text-danger">
+                      {{
+                        (stats()!.byStatus['FAILED'] ?? 0) +
+                          (stats()!.byStatus['SKIPPED'] ?? 0) +
+                          (stats()!.byStatus['UNKNOWN'] ?? 0)
+                      }}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        }
 
         <div class="card border-0 shadow-sm">
           <div class="card-body">
             <h2 class="h6 mb-3">Lifecycle Actions</h2>
+            @if (canStartSending()) {
+              <div class="mb-3">
+                <button
+                  type="button"
+                  class="btn btn-success btn-sm"
+                  [disabled]="acting()"
+                  (click)="startSending()"
+                >
+                  <i class="fa-solid fa-paper-plane me-1"></i>
+                  {{ acting() ? 'Starting...' : 'Start Sending Campaign' }}
+                </button>
+              </div>
+            }
             @if (campaign()!.status === 'DRAFT') {
               <div class="row g-2 align-items-end mb-3">
                 <div class="col-12 col-md-5">
@@ -308,14 +412,18 @@ const EXCLUSION_REASONS: CampaignExclusionReasonDto[] = [
                   }
                 </div>
               </div>
-            } @else if (campaign()!.status === 'SCHEDULED') {
+            } @else if (
+              campaign()!.status === 'SCHEDULED' ||
+              campaign()!.status === 'QUEUED' ||
+              campaign()!.status === 'RUNNING'
+            ) {
               <button
                 type="button"
                 class="btn btn-outline-danger btn-sm"
                 [disabled]="acting()"
                 (click)="confirmAction.set('cancel')"
               >
-                Cancel Scheduled Campaign
+                Cancel Campaign
               </button>
             } @else {
               <p class="small text-muted mb-0">
@@ -944,6 +1052,42 @@ export class CampaignDetailComponent implements OnInit {
         error: (err) => {
           this.acting.set(false);
           this.error.set(extractCampaignApiError(err, 'Failed to schedule campaign.'));
+        },
+      });
+  }
+
+  canStartSending(): boolean {
+    const camp = this.campaign();
+    if (!camp) return false;
+    return (
+      (camp.status === 'DRAFT' || camp.status === 'SCHEDULED') &&
+      camp.materializationStatus === 'COMPLETED' &&
+      Boolean(camp.templateId)
+    );
+  }
+
+  startSending(): void {
+    const camp = this.campaign();
+    if (!camp || this.acting() || !this.canStartSending()) return;
+    this.acting.set(true);
+    this.error.set(null);
+    this.notice.set(null);
+
+    this.campaignsApi
+      .dispatch(camp.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res) => {
+          this.acting.set(false);
+          this.campaign.set(res.campaign);
+          this.refreshMeta(camp.id);
+          this.notice.set(
+            res.enqueued ? 'Campaign dispatch started.' : 'Campaign queued for dispatch recovery.',
+          );
+        },
+        error: (err) => {
+          this.acting.set(false);
+          this.error.set(extractCampaignApiError(err, 'Failed to start campaign dispatch.'));
         },
       });
   }

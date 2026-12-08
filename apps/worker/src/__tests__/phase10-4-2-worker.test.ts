@@ -254,36 +254,40 @@ describe('Phase 10.4.2: Worker Campaign Dispatch Preparation (Non-Sending)', () 
       { connection: redis as unknown as ConnectionOptions },
     );
 
-    const initId = buildWorkerCampaignDispatchJobId('camp-bull', 1, null);
-    await queue.add(
-      'dispatch-campaign',
-      { campaignId: 'camp-bull', tenantId: tenantAId, dispatchGeneration: 1 },
-      { jobId: initId },
-    );
+    try {
+      await Promise.all([queue.waitUntilReady(), worker.waitUntilReady()]);
 
-    await new Promise<void>((resolveWait) => {
-      const check = setInterval(() => {
-        if (processed.length >= 2) {
+      const initId = buildWorkerCampaignDispatchJobId('camp-bull', 1, null);
+      await queue.add(
+        'dispatch-campaign',
+        { campaignId: 'camp-bull', tenantId: tenantAId, dispatchGeneration: 1 },
+        { jobId: initId },
+      );
+
+      await new Promise<void>((resolveWait) => {
+        const check = setInterval(() => {
+          if (processed.length >= 2) {
+            clearInterval(check);
+            resolveWait();
+          }
+        }, 25);
+        setTimeout(() => {
           clearInterval(check);
           resolveWait();
-        }
-      }, 25);
-      setTimeout(() => {
-        clearInterval(check);
-        resolveWait();
-      }, 4000);
-    });
+        }, 10_000);
+      });
 
-    expect(processed).toEqual([
-      'camp-dispatch-camp-bull-gen-1-start',
-      'camp-dispatch-camp-bull-gen-1-after-cursor-1',
-    ]);
-
-    await worker.close();
-    await queue.obliterate({ force: true });
-    await queue.close();
-    await redis.quit();
-  });
+      expect(processed).toEqual([
+        'camp-dispatch-camp-bull-gen-1-start',
+        'camp-dispatch-camp-bull-gen-1-after-cursor-1',
+      ]);
+    } finally {
+      await worker.close();
+      await queue.obliterate({ force: true });
+      await queue.close();
+      await redis.quit();
+    }
+  }, 15_000);
 
   it('F3-C: serializes concurrent worker claims and prevents stale ownership from committing', async () => {
     const contacts = await Promise.all(
@@ -569,6 +573,7 @@ describe('Phase 10.4.2: Worker Campaign Dispatch Preparation (Non-Sending)', () 
     );
 
     try {
+      await Promise.all([queue.waitUntilReady(), reg.worker.waitUntilReady()]);
       const initJobId = buildWorkerCampaignDispatchJobId(camp.id, 1, null);
       await queue.add(
         'dispatch-campaign',
@@ -613,5 +618,5 @@ describe('Phase 10.4.2: Worker Campaign Dispatch Preparation (Non-Sending)', () 
       await outboundQueue.close();
       await redis.quit();
     }
-  });
+  }, 15_000);
 });
