@@ -113,6 +113,20 @@ export class ContactsApiService {
       .pipe(map((res) => res.data));
   }
 
+  bulkRecordConsent(payload: {
+    contactIds: string[];
+    status: 'OPTED_IN' | 'OPTED_OUT';
+    purpose?: string;
+    source?: string;
+  }): Observable<{ updatedCount: number; status: 'OPTED_IN' | 'OPTED_OUT' }> {
+    return this.http
+      .post<ApiSuccessEnvelope<{ updatedCount: number; status: 'OPTED_IN' | 'OPTED_OUT' }>>(
+        `${this.baseUrl}/bulk-consent`,
+        payload,
+      )
+      .pipe(map((res) => res.data));
+  }
+
   importCsv(payload: {
     csvText: string;
     defaultCountryCode?: string;

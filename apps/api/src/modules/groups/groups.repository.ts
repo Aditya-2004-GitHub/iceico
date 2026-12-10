@@ -94,16 +94,14 @@ export class GroupsRepository {
       }
 
       const skip = (query.page - 1) * query.pageSize;
-      const [total, rows] = await Promise.all([
-        tx.contactGroup.count({ where }),
-        tx.contactGroup.findMany({
-          where,
-          orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
-          skip,
-          take: query.pageSize,
-          include: { _count: { select: { members: true } } },
-        }),
-      ]);
+      const total = await tx.contactGroup.count({ where });
+      const rows = await tx.contactGroup.findMany({
+        where,
+        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+        skip,
+        take: query.pageSize,
+        include: { _count: { select: { members: true } } },
+      });
 
       return {
         items: rows.map(mapGroupDto),
@@ -345,24 +343,22 @@ export class GroupsRepository {
       const where: Prisma.ContactGroupMemberWhereInput = { tenantId, groupId: group.id };
       const skip = (query.page - 1) * query.pageSize;
 
-      const [total, memberships] = await Promise.all([
-        tx.contactGroupMember.count({ where }),
-        tx.contactGroupMember.findMany({
-          where,
-          orderBy: [{ createdAt: 'desc' }, { contactId: 'asc' }],
-          skip,
-          take: query.pageSize,
-          include: {
-            contact: {
-              include: {
-                groupMemberships: {
-                  include: { group: { select: { id: true, name: true } } },
-                },
+      const total = await tx.contactGroupMember.count({ where });
+      const memberships = await tx.contactGroupMember.findMany({
+        where,
+        orderBy: [{ createdAt: 'desc' }, { contactId: 'asc' }],
+        skip,
+        take: query.pageSize,
+        include: {
+          contact: {
+            include: {
+              groupMemberships: {
+                include: { group: { select: { id: true, name: true } } },
               },
             },
           },
-        }),
-      ]);
+        },
+      });
 
       const items: ContactDto[] = memberships.map((m) => ({
         id: m.contact.id,

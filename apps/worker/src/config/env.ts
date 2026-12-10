@@ -19,6 +19,7 @@ export const workerEnvSchema = z.object({
     .default('dev_only_local_access_token_secret_32_chars_min'),
   META_TOKEN_ENCRYPTION_KEY: z.string().min(32).optional(),
   META_TOKEN_ENCRYPTION_KEY_PREVIOUS: z.string().min(32).optional(),
+  META_APP_ID: z.string().trim().optional(),
   META_TEST_ACCESS_TOKEN: z.string().trim().optional(),
   META_TEST_WABA_ID: z.string().trim().optional(),
 });

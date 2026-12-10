@@ -286,8 +286,8 @@ describe('Phase 7: Contacts, Consent, Groups & WhatsApp Templates Integration', 
       .get('/api/v1/contacts/export')
       .set('Cookie', toCookieHeader(tenantA.cookies));
     expect(exportRes.status).toBe(200);
-    expect(exportRes.text).toContain('+919876543210');
-    expect(exportRes.text).toContain('+919123456789');
+    expect(exportRes.text).toContain('+91 9876543210');
+    expect(exportRes.text).toContain('+91 9123456789');
 
     // 3. Groups: create, add member, verify consent stays UNKNOWN, block cross-tenant add
     const grpRes = await request(app)

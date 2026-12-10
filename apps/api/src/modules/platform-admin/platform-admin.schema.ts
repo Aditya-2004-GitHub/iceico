@@ -50,6 +50,47 @@ export const removeMembershipSchema = z.object({
     .max(500, 'Audit reason must not exceed 500 characters'),
 });
 
+export const addTenantOwnerSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(2, 'Full name must be at least 2 characters')
+    .max(160, 'Full name must not exceed 160 characters'),
+  email: z
+    .string()
+    .trim()
+    .email('Please enter a valid email address')
+    .max(255, 'Email address must not exceed 255 characters'),
+  mobileNumber: z
+    .string()
+    .trim()
+    .max(32, 'Mobile number must not exceed 32 characters')
+    .regex(/^\+?[0-9\s\-()]{7,20}$/, 'Please enter a valid mobile number')
+    .optional()
+    .or(z.literal('')),
+  accountStatus: z.enum(['ACTIVE', 'PENDING_VERIFICATION']).default('ACTIVE'),
+  reason: z
+    .string()
+    .trim()
+    .min(5, 'Audit reason must be at least 5 characters')
+    .max(500, 'Audit reason must not exceed 500 characters'),
+});
+
+export const transferOwnershipSchema = z.object({
+  fromMembershipId: z.string().uuid('Invalid current owner membership ID'),
+  toUserEmail: z
+    .string()
+    .trim()
+    .email('Please enter a valid email address for the new owner')
+    .max(255),
+  previousOwnerAction: z.enum(['DEMOTE_TO_AGENT', 'REMOVE']).default('DEMOTE_TO_AGENT'),
+  reason: z
+    .string()
+    .trim()
+    .min(5, 'Audit reason must be at least 5 characters')
+    .max(500, 'Audit reason must not exceed 500 characters'),
+});
+
 export type ListTenantsQueryDto = z.infer<typeof listTenantsQuerySchema>;
 export type TenantIdParamDto = z.infer<typeof tenantIdParamSchema>;
 export type UpdateTenantStatusDto = z.infer<typeof updateTenantStatusSchema>;
@@ -57,3 +98,5 @@ export type ListMembershipsQueryDto = z.infer<typeof listMembershipsQuerySchema>
 export type MembershipIdParamDto = z.infer<typeof membershipIdParamSchema>;
 export type UpdateMembershipStatusDto = z.infer<typeof updateMembershipStatusSchema>;
 export type RemoveMembershipDto = z.infer<typeof removeMembershipSchema>;
+export type AddTenantOwnerDto = z.infer<typeof addTenantOwnerSchema>;
+export type TransferOwnershipDto = z.infer<typeof transferOwnershipSchema>;

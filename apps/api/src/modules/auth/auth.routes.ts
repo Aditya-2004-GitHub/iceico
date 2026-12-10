@@ -39,6 +39,7 @@ export function createAuthRouter(
   );
 
   // Public auth endpoints (rate-limited)
+  router.get('/csrf', authLimiter, controller.csrf);
   router.post('/register', authLimiter, validateBody(registerSchema), controller.register);
   router.post('/login', authLimiter, validateBody(loginSchema), controller.login);
   router.post(

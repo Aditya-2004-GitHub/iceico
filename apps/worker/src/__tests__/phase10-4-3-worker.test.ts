@@ -775,4 +775,96 @@ describe('Phase 10.4.3: Live WhatsApp Bulk Campaign Sending', () => {
     expect(recRevoked.status).toBe(CampaignRecipientStatus.SKIPPED);
     expect(recRevoked.errorCode).toBe('CONSENT_REVOKED');
   });
+
+  it('uses dev META_TEST_ACCESS_TOKEN override in development/test when META_TEST_WABA_ID matches, and ignores it in production', async () => {
+    const contact = await adminDb.client.contact.create({
+      data: {
+        tenantId: tenantAId,
+        phoneE164: '+919884000001',
+        name: 'Token Override Contact',
+        consentStatus: ConsentStatus.OPTED_IN,
+      },
+    });
+    const conv = await adminDb.client.conversation.create({
+      data: {
+        tenantId: tenantAId,
+        contactId: contact.id,
+        phoneNumberId: (
+          await adminDb.client.phoneNumber.findFirstOrThrow({ where: { tenantId: tenantAId } })
+        ).id,
+      },
+    });
+    const waba = await adminDb.client.whatsappBusinessAccount.findUniqueOrThrow({
+      where: { id: wabaId },
+    });
+    const phone = await adminDb.client.phoneNumber.findFirstOrThrow({ where: { wabaId } });
+
+    const msgDev = await adminDb.client.message.create({
+      data: {
+        tenantId: tenantAId,
+        conversationId: conv.id,
+        wabaId,
+        phoneNumberId: phone.id,
+        contactId: contact.id,
+        direction: 'OUTBOUND',
+        type: 'TEXT',
+        status: MessageStatus.QUEUED,
+        purpose: 'whatsapp_transactional',
+        payloadJson: { body: 'Dev override test' },
+      },
+    });
+
+    const usedTokens: string[] = [];
+    const sender: WorkerMetaSender = {
+      sendTextMessage: async (input) => {
+        usedTokens.push(input.accessToken);
+        return { messageId: `wamid.override.${suffix}.${usedTokens.length}` };
+      },
+      sendTemplateMessage: vi.fn(),
+    };
+
+    const devRes = await processOutboundMessageJob(
+      appDb,
+      { messageId: msgDev.id, tenantId: tenantAId, purpose: 'whatsapp_transactional' },
+      sender,
+      {
+        nodeEnv: 'development',
+        encryptionSecret: encSecret,
+        testAccessToken: 'fresh-dev-test-token',
+        testWabaId: waba.metaWabaId,
+      },
+      logger,
+    );
+    expect(devRes.outcome).toBe('sent');
+    expect(usedTokens).toEqual(['fresh-dev-test-token']);
+
+    const msgProd = await adminDb.client.message.create({
+      data: {
+        tenantId: tenantAId,
+        conversationId: conv.id,
+        wabaId,
+        phoneNumberId: phone.id,
+        contactId: contact.id,
+        direction: 'OUTBOUND',
+        type: 'TEXT',
+        status: MessageStatus.QUEUED,
+        purpose: 'whatsapp_transactional',
+        payloadJson: { body: 'Prod ignores test token' },
+      },
+    });
+    const prodRes = await processOutboundMessageJob(
+      appDb,
+      { messageId: msgProd.id, tenantId: tenantAId, purpose: 'whatsapp_transactional' },
+      sender,
+      {
+        nodeEnv: 'production',
+        encryptionSecret: encSecret,
+        testAccessToken: 'fresh-dev-test-token',
+        testWabaId: waba.metaWabaId,
+      },
+      logger,
+    );
+    expect(prodRes.outcome).toBe('sent');
+    expect(usedTokens[1]).toBe('mock-meta-access-token');
+  });
 });

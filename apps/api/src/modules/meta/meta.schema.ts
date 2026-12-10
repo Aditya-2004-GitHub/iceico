@@ -6,6 +6,7 @@ export const embeddedSignupCallbackSchema = z.object({
   code: z.string().trim().min(8).optional(),
   wabaId: z.string().trim().min(1).max(64).optional(),
   phoneNumberId: z.string().trim().min(1).max(64).optional(),
+  businessId: z.string().trim().min(1).max(64).optional(),
   currentStep: z.string().trim().max(120).optional(),
   errorMessage: z.string().trim().max(300).optional(),
 });

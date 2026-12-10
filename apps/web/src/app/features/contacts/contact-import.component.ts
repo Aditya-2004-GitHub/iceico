@@ -9,15 +9,65 @@ import { ContactsApiService } from './contacts.service';
   standalone: true,
   imports: [FormsModule, RouterLink],
   template: `
-    <div class="d-flex justify-content-between align-items-center mb-4">
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
       <div>
         <h1 class="h3 mb-1">Import Contacts (CSV)</h1>
         <p class="text-muted mb-0">
-          Validate E.164 phone numbers and duplicates before persisting. Imported contacts always
-          start with <strong>UNKNOWN</strong> consent.
+          Check phone numbers and duplicate contacts before saving. Imported contacts start with
+          <strong>Not Confirmed</strong> message permission.
         </p>
       </div>
-      <a routerLink="/contacts" class="btn btn-outline-secondary btn-sm">Back to Contacts</a>
+      <div class="d-flex gap-2">
+        <button type="button" class="btn btn-outline-success btn-sm" (click)="downloadSampleCsv()">
+          <i class="fa-solid fa-download me-1"></i>
+          Download Sample CSV
+        </button>
+        <a routerLink="/contacts" class="btn btn-outline-secondary btn-sm">Back to Contacts</a>
+      </div>
+    </div>
+
+    <div class="card border-0 shadow-sm mb-4">
+      <div class="card-header bg-white d-flex justify-content-between align-items-center">
+        <span class="fw-semibold">
+          <i class="fa-solid fa-circle-info text-success me-1"></i>
+          CSV Format Guide
+        </span>
+        <button
+          type="button"
+          class="btn btn-outline-secondary btn-sm"
+          (click)="loadSampleInEditor()"
+        >
+          Load Sample in Editor
+        </button>
+      </div>
+      <div class="card-body small">
+        <p class="mb-2">Your CSV file should have a header row at the top. Supported columns:</p>
+        <ul class="mb-2">
+          <li>
+            <strong>phone</strong> (Required — also accepts <code>phone_e164</code>,
+            <code>mobile</code>, or <code>whatsapp</code>): Enter with country code like
+            <code>+91 9876543210</code> or a 10-digit Indian number like <code>9876543210</code>
+            (uses Default Country Code below).
+          </li>
+          <li>
+            <strong>name</strong> (Optional — also accepts <code>full_name</code>): Customer full
+            name.
+          </li>
+          <li>
+            <strong>email</strong> (Optional — also accepts <code>email_address</code>): Customer
+            email address.
+          </li>
+          <li>
+            Any extra columns (such as <code>city</code> or <code>branch</code>) are saved as extra
+            customer details.
+          </li>
+        </ul>
+        <div class="bg-light border rounded p-2 font-monospace small mb-0">
+          phone,name,email<br />
+          +91 9876543210,Asha Rao,asha&#64;example.com<br />
+          9820011223,Ramesh Patil,ramesh&#64;example.com
+        </div>
+      </div>
     </div>
 
     @if (error()) {
@@ -53,13 +103,46 @@ import { ContactsApiService } from './contacts.service';
             <input type="text" class="form-control" [(ngModel)]="source" />
           </div>
           <div class="col-12">
-            <label class="form-label">CSV Content</label>
-            <textarea
-              class="form-control font-monospace"
-              rows="6"
-              placeholder="phone,name,email&#10;+919876543210,Asha Rao,asha@example.com"
-              [(ngModel)]="csvText"
-            ></textarea>
+            @if (selectedFileName()) {
+              <div
+                class="alert alert-success py-2 small mb-2 d-flex justify-content-between align-items-center"
+              >
+                <span>
+                  <i class="fa-solid fa-file-csv me-1"></i>
+                  File ready: <strong>{{ selectedFileName() }}</strong>
+                </span>
+                <button
+                  type="button"
+                  class="btn btn-link btn-sm p-0 text-decoration-none"
+                  (click)="showManualPaste.set(!showManualPaste())"
+                >
+                  {{ showManualPaste() ? 'Hide CSV preview' : 'View / edit CSV text' }}
+                </button>
+              </div>
+            } @else {
+              <button
+                type="button"
+                class="btn btn-link btn-sm p-0 text-decoration-none"
+                (click)="showManualPaste.set(!showManualPaste())"
+              >
+                {{
+                  showManualPaste()
+                    ? 'Hide manual CSV paste box'
+                    : 'No CSV file? Click here to paste CSV text manually'
+                }}
+              </button>
+            }
+
+            @if (showManualPaste()) {
+              <label class="form-label mt-2">CSV Content (Optional if file uploaded)</label>
+              <textarea
+                class="form-control font-monospace"
+                rows="6"
+                placeholder="phone,name,email&#10;+91 9876543210,Asha Rao,asha@example.com"
+                [ngModel]="csvText()"
+                (ngModelChange)="csvText.set($event)"
+              ></textarea>
+            }
           </div>
         </div>
 
@@ -67,7 +150,7 @@ import { ContactsApiService } from './contacts.service';
           <button
             type="button"
             class="btn btn-outline-primary"
-            [disabled]="running() || !csvText.trim()"
+            [disabled]="running() || !csvText().trim()"
             (click)="runImport(true)"
           >
             {{ running() ? 'Validating...' : 'Validate & Preview' }}
@@ -75,7 +158,7 @@ import { ContactsApiService } from './contacts.service';
           <button
             type="button"
             class="btn btn-success"
-            [disabled]="running() || !csvText.trim()"
+            [disabled]="running() || !csvText().trim()"
             (click)="runImport(false)"
           >
             {{ running() ? 'Importing...' : 'Import Valid Contacts' }}
@@ -186,10 +269,39 @@ export class ContactImportComponent {
   readonly error = signal<string | null>(null);
   readonly success = signal<string | null>(null);
   readonly result = signal<ContactImportResultDto | null>(null);
+  readonly csvText = signal('');
+  readonly selectedFileName = signal<string | null>(null);
+  readonly showManualPaste = signal(false);
 
-  csvText = '';
   defaultCountryCode = '+91';
   source = 'csv_import';
+
+  private readonly sampleCsvContent = [
+    'phone,name,email',
+    '+91 9876543210,Asha Rao,asha@example.com',
+    '+91 9820011223,Ramesh Patil,ramesh@example.com',
+    '9876501234,Priya Sharma,',
+  ].join('\r\n');
+
+  downloadSampleCsv(): void {
+    const blob = new Blob([`\uFEFF${this.sampleCsvContent}`], {
+      type: 'text/csv;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'contacts-import-sample.csv';
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
+  loadSampleInEditor(): void {
+    this.selectedFileName.set(null);
+    this.showManualPaste.set(true);
+    this.csvText.set(this.sampleCsvContent);
+    this.error.set(null);
+    this.success.set(null);
+  }
 
   onFileSelected(event: Event): void {
     const input = event.target as HTMLInputElement;
@@ -197,7 +309,10 @@ export class ContactImportComponent {
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
-      this.csvText = typeof reader.result === 'string' ? reader.result : '';
+      this.csvText.set(typeof reader.result === 'string' ? reader.result : '');
+      this.selectedFileName.set(file.name);
+      this.error.set(null);
+      this.success.set(null);
     };
     reader.readAsText(file);
   }
@@ -209,7 +324,7 @@ export class ContactImportComponent {
 
     this.contactsApi
       .importCsv({
-        csvText: this.csvText,
+        csvText: this.csvText(),
         defaultCountryCode: this.defaultCountryCode.trim() || undefined,
         dryRun,
         source: this.source.trim() || 'csv_import',

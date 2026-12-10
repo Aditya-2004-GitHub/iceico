@@ -113,6 +113,48 @@ export function parseContactsCsv(csvText: string): {
   return { headers: normalizedHeaders, rows: parsed, exceededLimit };
 }
 
+function formatPhoneForCsv(phoneE164: string): string {
+  const trimmed = phoneE164.trim();
+  // Insert a space after the country code (+91 9876543210) so Excel displays all digits as text
+  // instead of converting the number to scientific notation (e.g. 9.17709E+11).
+  if (/^\+1\d{10}$/.test(trimmed)) {
+    return `+1 ${trimmed.slice(2)}`;
+  }
+  if (/^\+7\d{10}$/.test(trimmed)) {
+    return `+7 ${trimmed.slice(2)}`;
+  }
+  const twoDigitCc =
+    /^\+(20|27|31|33|34|39|41|44|45|46|47|48|49|52|54|55|57|60|61|62|63|64|65|66|81|82|84|86|90|91|92|94)(\d{6,})$/.exec(
+      trimmed,
+    );
+  if (twoDigitCc) {
+    return `+${twoDigitCc[1]} ${twoDigitCc[2]}`;
+  }
+  const intlMatch = /^\+(\d{3})(\d{6,})$/.exec(trimmed);
+  if (intlMatch) {
+    return `+${intlMatch[1]} ${intlMatch[2]}`;
+  }
+  return trimmed;
+}
+
+function formatIstTimestampForCsv(iso: string): string {
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) {
+    return iso;
+  }
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  })
+    .format(parsed)
+    .replace(/\b(am|pm)\b/gi, (m) => m.toUpperCase());
+}
+
 function escapeCsvCell(value: string, guardFormula = true): string {
   let safe = value;
   if (guardFormula && /^[=+\-@\t\r]/.test(safe)) {
@@ -139,13 +181,13 @@ export function serializeContactsToCsv(
   );
   const lines = contacts.map((c) =>
     [
-      escapeCsvCell(c.phoneE164, false),
+      escapeCsvCell(formatPhoneForCsv(c.phoneE164), false),
       escapeCsvCell(c.name ?? ''),
       escapeCsvCell(c.email ?? ''),
       escapeCsvCell(c.consentStatus),
       escapeCsvCell(c.source),
-      escapeCsvCell(c.createdAt),
+      escapeCsvCell(formatIstTimestampForCsv(c.createdAt)),
     ].join(','),
   );
-  return [header, ...lines].join('\r\n');
+  return `\uFEFF${[header, ...lines].join('\r\n')}`;
 }

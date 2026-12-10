@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { createApp } from '../app.js';
 import { createLogger } from '../common/logger/logger.js';
-import { parseApiEnv } from '../config/env.js';
+import { parseApiEnv, resolveTrustProxySetting } from '../config/env.js';
 import { AppError } from '../common/errors/app-error.js';
 
 const baseEnv = parseApiEnv({
@@ -163,5 +163,66 @@ describe('API Foundation', () => {
       .map((line) => JSON.parse(line) as Record<string, unknown>);
     expect(lines[0]?.['requestId']).toBeTruthy();
     expect(lines[0]?.['msg']).toBe('HTTP request completed');
+  });
+
+  it('configures trust proxy safely for loopback dev (ngrok) and explicit production proxies, blocking X-Forwarded-For spoofing', async () => {
+    expect(resolveTrustProxySetting('development')).toBe('loopback');
+    expect(resolveTrustProxySetting('test')).toBe('loopback');
+    expect(resolveTrustProxySetting('production')).toBe(false);
+    expect(resolveTrustProxySetting('production', '1')).toBe(1);
+    expect(resolveTrustProxySetting('production', '10.0.0.0/8')).toBe('10.0.0.0/8');
+    expect(resolveTrustProxySetting('production', '10.0.0.1, 10.0.0.2')).toEqual([
+      '10.0.0.1',
+      '10.0.0.2',
+    ]);
+    expect(resolveTrustProxySetting('production', 'false')).toBe(false);
+    expect(() => resolveTrustProxySetting('production', 'true')).toThrow('TRUST_PROXY=true');
+    expect(() => resolveTrustProxySetting('production', '*')).toThrow('TRUST_PROXY=true');
+
+    // 1. Development/test loopback proxy (ngrok) trusts X-Forwarded-For from 127.0.0.1 without ERR_ERL_UNEXPECTED_X_FORWARDED_FOR
+    const errorChunks: string[] = [];
+    const origConsoleError = console.error;
+    console.error = (...args: unknown[]) => {
+      errorChunks.push(args.map(String).join(' '));
+    };
+    try {
+      const testLogger = createLogger('silent', 'api-trust-proxy-test');
+      const devApp = createApp({
+        env: { ...baseEnv, NODE_ENV: 'development', RATE_LIMIT_MAX_REQUESTS: 2 },
+        logger: testLogger,
+      });
+
+      const r1 = await request(devApp).get('/api/v1/health').set('X-Forwarded-For', '203.0.113.10');
+      const r2 = await request(devApp).get('/api/v1/health').set('X-Forwarded-For', '203.0.113.10');
+      const r3 = await request(devApp).get('/api/v1/health').set('X-Forwarded-For', '203.0.113.10');
+      const rOtherIp = await request(devApp)
+        .get('/api/v1/health')
+        .set('X-Forwarded-For', '203.0.113.11');
+
+      expect(r1.status).toBe(200);
+      expect(r2.status).toBe(200);
+      expect(r3.status).toBe(429);
+      expect(rOtherIp.status).toBe(200);
+      expect(errorChunks.join('\n')).not.toContain('ERR_ERL_UNEXPECTED_X_FORWARDED_FOR');
+    } finally {
+      console.error = origConsoleError;
+    }
+
+    // 2. When only an explicit non-loopback proxy IP is trusted, loopback callers cannot spoof X-Forwarded-For to bypass rate limits
+    const prodApp = createApp({
+      env: {
+        ...baseEnv,
+        NODE_ENV: 'production',
+        TRUST_PROXY: '10.0.0.10',
+        RATE_LIMIT_MAX_REQUESTS: 2,
+      },
+      logger: createLogger('silent', 'api-trust-proxy-prod-test'),
+    });
+    const p1 = await request(prodApp).get('/api/v1/health').set('X-Forwarded-For', '198.51.100.1');
+    const p2 = await request(prodApp).get('/api/v1/health').set('X-Forwarded-For', '198.51.100.2');
+    const p3 = await request(prodApp).get('/api/v1/health').set('X-Forwarded-For', '198.51.100.3');
+    expect(p1.status).toBe(200);
+    expect(p2.status).toBe(200);
+    expect(p3.status).toBe(429);
   });
 });

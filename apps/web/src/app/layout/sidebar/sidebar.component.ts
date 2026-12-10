@@ -79,7 +79,7 @@ import { AuthService } from '../../core/services/auth.service';
             routerLinkActive="active bg-success"
           >
             <i class="fa-brands fa-whatsapp me-2"></i>
-            Meta Setup (Spike)
+            WhatsApp Setup
           </a>
         </li>
       </ul>
@@ -95,7 +95,7 @@ import { AuthService } from '../../core/services/auth.service';
               [routerLinkActiveOptions]="{ exact: true }"
             >
               <i class="fa-solid fa-shield-halved me-2"></i>
-              Overview
+              Summary
             </a>
           </li>
           <li class="nav-item">
@@ -105,7 +105,7 @@ import { AuthService } from '../../core/services/auth.service';
               routerLinkActive="active bg-success"
             >
               <i class="fa-solid fa-building me-2"></i>
-              Tenants
+              Manage Businesses
             </a>
           </li>
         </ul>
@@ -118,6 +118,14 @@ import { AuthService } from '../../core/services/auth.service';
         width: 240px;
         min-height: calc(100vh - 53px);
       }
+      @media (min-width: 992px) {
+        .app-sidebar {
+          position: sticky;
+          top: 53px;
+          height: calc(100vh - 53px);
+          overflow-y: auto;
+        }
+      }
       @media (max-width: 991.98px) {
         .app-sidebar {
           display: none;
@@ -129,6 +137,7 @@ import { AuthService } from '../../core/services/auth.service';
           top: 53px;
           left: 0;
           bottom: 0;
+          overflow-y: auto;
         }
       }
     `,

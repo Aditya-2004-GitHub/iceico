@@ -38,6 +38,16 @@ import { AuthService } from '../../core/services/auth.service';
       </div>
     </header>
   `,
+  styles: [
+    `
+      :host {
+        position: sticky;
+        top: 0;
+        z-index: 1020;
+        display: block;
+      }
+    `,
+  ],
 })
 export class HeaderComponent {
   private readonly authService = inject(AuthService);

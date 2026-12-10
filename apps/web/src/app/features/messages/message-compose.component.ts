@@ -1,7 +1,11 @@
-import { Component, inject, OnInit, signal } from '@angular/core';
+import { Component, computed, inject, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { Router, RouterLink } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import type { ContactDto, MessageTemplateDto } from '@whatsapp-saas/shared-types';
+import {
+  buildTemplateSendComponents,
+  extractTemplateParameterSlots,
+} from '../../shared/utils/template-params.util';
 import { ContactsApiService } from '../contacts/contacts.service';
 import { TemplatesApiService } from '../templates/templates.service';
 import { MessagesApiService } from './messages.service';
@@ -75,7 +79,13 @@ import { MessagesApiService } from './messages.service';
             } @else {
               <div class="col-12">
                 <label class="form-label">Approved Template</label>
-                <select class="form-select" name="templateId" required [(ngModel)]="templateId">
+                <select
+                  class="form-select"
+                  name="templateId"
+                  required
+                  [ngModel]="templateId()"
+                  (ngModelChange)="onTemplateChange($event)"
+                >
                   <option value="">Select approved template...</option>
                   @for (tpl of templates(); track tpl.id) {
                     <option [value]="tpl.id">
@@ -84,6 +94,35 @@ import { MessagesApiService } from './messages.service';
                   }
                 </select>
               </div>
+              @if (selectedTemplateDetails(); as tplDetails) {
+                @if (tplDetails.bodyText) {
+                  <div class="col-12">
+                    <div class="bg-light border rounded p-3 small">
+                      @if (tplDetails.headerText) {
+                        <div class="fw-semibold mb-1">{{ tplDetails.headerText }}</div>
+                      }
+                      <div class="text-muted">{{ tplDetails.bodyText }}</div>
+                    </div>
+                  </div>
+                }
+                @if (tplDetails.slots.length > 0) {
+                  @for (slot of tplDetails.slots; track slot.key) {
+                    <div class="col-12 col-md-4">
+                      <label class="form-label small fw-semibold">
+                        {{ slot.label }} <span class="text-danger">*</span>
+                      </label>
+                      <input
+                        type="text"
+                        class="form-control"
+                        [name]="'param_' + slot.key"
+                        [placeholder]="'Enter value for ' + slot.label"
+                        [ngModel]="templateParamValues()[slot.key] ?? ''"
+                        (ngModelChange)="setTemplateParamValue(slot.key, $event)"
+                      />
+                    </div>
+                  }
+                }
+              }
             }
           </div>
 
@@ -102,21 +141,34 @@ export class MessageComposeComponent implements OnInit {
   private readonly contactsApi = inject(ContactsApiService);
   private readonly templatesApi = inject(TemplatesApiService);
   private readonly messagesApi = inject(MessagesApiService);
+  private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
 
   readonly contacts = signal<ContactDto[]>([]);
   readonly templates = signal<MessageTemplateDto[]>([]);
   readonly sending = signal(false);
   readonly error = signal<string | null>(null);
+  readonly templateId = signal('');
+  readonly templateParamValues = signal<Record<string, string>>({});
+
+  readonly selectedTemplateDetails = computed(() => {
+    const id = this.templateId();
+    if (!id) return null;
+    const tpl = this.templates().find((t) => t.id === id);
+    return tpl ? extractTemplateParameterSlots(tpl) : null;
+  });
 
   contactId = '';
   mode: 'TEXT' | 'TEMPLATE' = 'TEXT';
   purpose: 'whatsapp_marketing' | 'whatsapp_transactional' | 'whatsapp_utility' =
     'whatsapp_transactional';
   body = '';
-  templateId = '';
 
   ngOnInit(): void {
+    const preselectedContactId = this.route.snapshot.queryParamMap.get('contactId');
+    if (preselectedContactId) {
+      this.contactId = preselectedContactId;
+    }
     this.contactsApi.list({ status: 'active', pageSize: 100 }).subscribe({
       next: (res) => this.contacts.set(res.items),
     });
@@ -125,16 +177,47 @@ export class MessageComposeComponent implements OnInit {
     });
   }
 
+  onTemplateChange(nextTemplateId: string): void {
+    this.templateId.set(nextTemplateId);
+    const tpl = this.templates().find((t) => t.id === nextTemplateId);
+    const details = tpl ? extractTemplateParameterSlots(tpl) : null;
+    const selectedContact = this.contacts().find((c) => c.id === this.contactId);
+    const nextValues: Record<string, string> = {};
+    if (
+      details &&
+      details.slots.length > 0 &&
+      selectedContact?.name &&
+      details.slots[0]?.key === 'body:1'
+    ) {
+      nextValues['body:1'] = selectedContact.name;
+    }
+    this.templateParamValues.set(nextValues);
+  }
+
+  setTemplateParamValue(key: string, value: string): void {
+    this.templateParamValues.update((prev) => ({ ...prev, [key]: value }));
+  }
+
   isFormValid(): boolean {
     if (!this.contactId) return false;
     if (this.mode === 'TEXT') return this.body.trim().length > 0;
-    return Boolean(this.templateId);
+    if (!this.templateId()) return false;
+    const details = this.selectedTemplateDetails();
+    if (!details || details.slots.length === 0) return true;
+    const vals = this.templateParamValues();
+    return details.slots.every((s) => (vals[s.key] ?? '').trim().length > 0);
   }
 
   submit(): void {
     if (!this.isFormValid()) return;
     this.sending.set(true);
     this.error.set(null);
+
+    const details = this.selectedTemplateDetails();
+    const components =
+      this.mode === 'TEMPLATE' && details
+        ? buildTemplateSendComponents(details.slots, this.templateParamValues())
+        : undefined;
 
     const req$ =
       this.mode === 'TEXT'
@@ -145,7 +228,8 @@ export class MessageComposeComponent implements OnInit {
           })
         : this.messagesApi.sendTemplate({
             contactId: this.contactId,
-            templateId: this.templateId,
+            templateId: this.templateId(),
+            ...(components ? { components } : {}),
             purpose: this.purpose,
           });
 

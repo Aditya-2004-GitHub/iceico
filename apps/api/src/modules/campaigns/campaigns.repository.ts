@@ -890,10 +890,12 @@ export class CampaignsRepository {
         throw new ConflictError('Campaign audience materialization is already in progress');
       }
 
-      const [existingRecipientCount, existingExclusionCount] = await Promise.all([
-        tx.campaignRecipient.count({ where: { tenantId, campaignId } }),
-        tx.campaignAudienceExclusion.count({ where: { tenantId, campaignId } }),
-      ]);
+      const existingRecipientCount = await tx.campaignRecipient.count({
+        where: { tenantId, campaignId },
+      });
+      const existingExclusionCount = await tx.campaignAudienceExclusion.count({
+        where: { tenantId, campaignId },
+      });
       if (
         (existingRecipientCount > 0 || existingExclusionCount > 0) &&
         existingConfig['audience'] &&
@@ -1012,16 +1014,14 @@ export class CampaignsRepository {
           }
 
           const batchContactIds = batch.map((c) => c.id);
-          const [existingRecipients, existingExclusions] = await Promise.all([
-            tx.campaignRecipient.findMany({
-              where: { tenantId, campaignId, contactId: { in: batchContactIds } },
-              select: { contactId: true },
-            }),
-            tx.campaignAudienceExclusion.findMany({
-              where: { tenantId, campaignId, contactId: { in: batchContactIds } },
-              select: { contactId: true },
-            }),
-          ]);
+          const existingRecipients = await tx.campaignRecipient.findMany({
+            where: { tenantId, campaignId, contactId: { in: batchContactIds } },
+            select: { contactId: true },
+          });
+          const existingExclusions = await tx.campaignAudienceExclusion.findMany({
+            where: { tenantId, campaignId, contactId: { in: batchContactIds } },
+            select: { contactId: true },
+          });
           const alreadyDecidedIds = new Set<string>([
             ...existingRecipients.map((r) => r.contactId),
             ...existingExclusions.map((e) => e.contactId),
@@ -1115,29 +1115,25 @@ export class CampaignsRepository {
           throw new ConflictError('Materialization ownership lost');
         }
 
-        const [
-          selectedCount,
-          deduplicatedCount,
-          materializedCount,
-          excludedCount,
-          groupedExclusions,
-        ] = await Promise.all([
-          tx.contactGroupMember.count({
-            where: {
-              tenantId,
-              groupId: { in: uniqueGroupIds },
-              contact: contactWhere,
-            },
-          }),
-          tx.contact.count({ where: contactWhere }),
-          tx.campaignRecipient.count({ where: { tenantId, campaignId } }),
-          tx.campaignAudienceExclusion.count({ where: { tenantId, campaignId } }),
-          tx.campaignAudienceExclusion.groupBy({
-            by: ['reason'],
-            where: { tenantId, campaignId },
-            _count: { _all: true },
-          }),
-        ]);
+        const selectedCount = await tx.contactGroupMember.count({
+          where: {
+            tenantId,
+            groupId: { in: uniqueGroupIds },
+            contact: contactWhere,
+          },
+        });
+        const deduplicatedCount = await tx.contact.count({ where: contactWhere });
+        const materializedCount = await tx.campaignRecipient.count({
+          where: { tenantId, campaignId },
+        });
+        const excludedCount = await tx.campaignAudienceExclusion.count({
+          where: { tenantId, campaignId },
+        });
+        const groupedExclusions = await tx.campaignAudienceExclusion.groupBy({
+          by: ['reason'],
+          where: { tenantId, campaignId },
+          _count: { _all: true },
+        });
 
         const exclusionsByReason = this.emptyExclusionsByReason();
         for (const group of groupedExclusions) {

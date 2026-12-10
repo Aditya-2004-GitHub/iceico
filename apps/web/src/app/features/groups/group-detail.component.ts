@@ -1,4 +1,4 @@
-import { Component, inject, OnInit, signal } from '@angular/core';
+import { Component, computed, inject, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import type { ContactDto, ContactGroupDto } from '@whatsapp-saas/shared-types';
@@ -57,24 +57,89 @@ import { GroupsApiService } from './groups.service';
           </div>
 
           <div class="card border-0 shadow-sm">
-            <div class="card-header bg-white fw-semibold">Add Contact to Group</div>
+            <div class="card-header bg-white d-flex justify-content-between align-items-center">
+              <span class="fw-semibold">Add Contacts to Group</span>
+              @if (selectedContactIds().size > 0) {
+                <span class="badge text-bg-success">{{ selectedContactIds().size }} selected</span>
+              }
+            </div>
             <div class="card-body">
-              <div class="mb-3">
-                <label class="form-label small">Select Active Contact</label>
-                <select class="form-select" [(ngModel)]="selectedContactId">
-                  <option value="">Choose contact...</option>
-                  @for (c of availableContacts(); track c.id) {
-                    <option [value]="c.id">{{ c.name || c.phoneE164 }} ({{ c.phoneE164 }})</option>
-                  }
-                </select>
+              <input
+                type="search"
+                class="form-control form-control-sm mb-2"
+                placeholder="Search contacts by name or phone..."
+                [ngModel]="contactSearch()"
+                (ngModelChange)="contactSearch.set($event)"
+              />
+              <div class="d-flex justify-content-between align-items-center mb-2 small">
+                <button
+                  type="button"
+                  class="btn btn-link btn-sm p-0 text-decoration-none"
+                  [disabled]="filteredAvailableContacts().length === 0"
+                  (click)="selectAllFiltered()"
+                >
+                  Select all ({{ filteredAvailableContacts().length }})
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-link btn-sm p-0 text-decoration-none text-secondary"
+                  [disabled]="selectedContactIds().size === 0"
+                  (click)="clearSelectedContacts()"
+                >
+                  Clear
+                </button>
               </div>
+
+              <div class="border rounded p-2 mb-3" style="max-height: 240px; overflow-y: auto">
+                @for (c of filteredAvailableContacts(); track c.id) {
+                  <label
+                    class="d-flex align-items-center justify-content-between py-1 px-1 rounded hover-bg-light cursor-pointer"
+                  >
+                    <span class="d-flex align-items-center gap-2 text-truncate me-2">
+                      <input
+                        type="checkbox"
+                        class="form-check-input mt-0"
+                        [checked]="isContactSelected(c.id)"
+                        (change)="toggleContactSelection(c.id)"
+                      />
+                      <span class="text-truncate small">
+                        <span class="fw-medium">{{ c.name || c.phoneE164 }}</span>
+                        <span class="text-muted"> ({{ c.phoneE164 }})</span>
+                      </span>
+                    </span>
+                    <span
+                      class="badge"
+                      [class.bg-success]="c.consentStatus === 'OPTED_IN'"
+                      [class.bg-danger]="c.consentStatus === 'OPTED_OUT'"
+                      [class.bg-secondary]="c.consentStatus === 'UNKNOWN'"
+                    >
+                      {{ c.consentStatus }}
+                    </span>
+                  </label>
+                } @empty {
+                  <div class="text-muted small text-center py-3">
+                    @if (availableContacts().length === 0) {
+                      No active contacts found.
+                    } @else if (nonMemberContacts().length === 0) {
+                      All active contacts are already in this group.
+                    } @else {
+                      No contacts match your search.
+                    }
+                  </div>
+                }
+              </div>
+
               <button
                 type="button"
                 class="btn btn-success w-100"
-                [disabled]="adding() || !selectedContactId || group()!.archived"
-                (click)="addMember()"
+                [disabled]="adding() || selectedContactIds().size === 0 || group()!.archived"
+                (click)="addMembers()"
               >
-                {{ adding() ? 'Adding...' : 'Add to Group' }}
+                {{
+                  adding()
+                    ? 'Adding...'
+                    : 'Add Selected (' + selectedContactIds().size + ') to Group'
+                }}
               </button>
             </div>
           </div>
@@ -155,16 +220,36 @@ export class GroupDetailComponent implements OnInit {
   readonly group = signal<ContactGroupDto | null>(null);
   readonly members = signal<ContactDto[]>([]);
   readonly availableContacts = signal<ContactDto[]>([]);
+  readonly contactSearch = signal('');
+  readonly selectedContactIds = signal<Set<string>>(new Set());
   readonly loading = signal(false);
   readonly saving = signal(false);
   readonly adding = signal(false);
   readonly error = signal<string | null>(null);
   readonly success = signal<string | null>(null);
 
+  readonly nonMemberContacts = computed(() => {
+    const memberIdSet = new Set(this.members().map((m) => m.id));
+    return this.availableContacts().filter((c) => !memberIdSet.has(c.id));
+  });
+
+  readonly filteredAvailableContacts = computed(() => {
+    const q = this.contactSearch().trim().toLowerCase();
+    const list = this.nonMemberContacts();
+    if (!q) {
+      return list;
+    }
+    return list.filter(
+      (c) =>
+        (c.name ?? '').toLowerCase().includes(q) ||
+        c.phoneE164.toLowerCase().includes(q) ||
+        (c.email ?? '').toLowerCase().includes(q),
+    );
+  });
+
   groupId = '';
   editName = '';
   editDescription = '';
-  selectedContactId = '';
 
   ngOnInit(): void {
     const id = this.route.snapshot.paramMap.get('groupId');
@@ -219,20 +304,47 @@ export class GroupDetailComponent implements OnInit {
       });
   }
 
-  addMember(): void {
-    if (!this.selectedContactId) return;
+  isContactSelected(contactId: string): boolean {
+    return this.selectedContactIds().has(contactId);
+  }
+
+  toggleContactSelection(contactId: string): void {
+    const next = new Set(this.selectedContactIds());
+    if (next.has(contactId)) {
+      next.delete(contactId);
+    } else {
+      next.add(contactId);
+    }
+    this.selectedContactIds.set(next);
+  }
+
+  selectAllFiltered(): void {
+    const next = new Set(this.selectedContactIds());
+    for (const c of this.filteredAvailableContacts()) {
+      next.add(c.id);
+    }
+    this.selectedContactIds.set(next);
+  }
+
+  clearSelectedContacts(): void {
+    this.selectedContactIds.set(new Set());
+  }
+
+  addMembers(): void {
+    const ids = Array.from(this.selectedContactIds());
+    if (ids.length === 0) return;
     this.adding.set(true);
     this.error.set(null);
     this.success.set(null);
-    this.groupsApi.addMembers(this.groupId, [this.selectedContactId]).subscribe({
-      next: () => {
-        this.selectedContactId = '';
+    this.groupsApi.addMembers(this.groupId, ids).subscribe({
+      next: (res) => {
+        this.selectedContactIds.set(new Set());
         this.adding.set(false);
-        this.success.set('Contact added to group.');
+        this.success.set(`Added ${res.addedCount} contact(s) to group.`);
         this.loadAll();
       },
       error: (err) => {
-        this.error.set(err?.error?.error?.message ?? 'Failed to add member');
+        this.error.set(err?.error?.error?.message ?? 'Failed to add members');
         this.adding.set(false);
       },
     });

@@ -15,9 +15,9 @@ import { AuthService } from '../../core/services/auth.service';
         <div class="card-body p-4">
           <div class="text-center mb-4">
             <i class="fa-brands fa-whatsapp text-success fs-1 mb-2"></i>
-            <h1 class="h4 fw-bold mb-1">WhatsApp SaaS Sign In</h1>
+            <h1 class="h4 fw-bold mb-1">WhatsApp Business Log In</h1>
             <p class="text-muted small mb-0">
-              Sign in to access your workspace or platform console
+              Log in to manage your business workspace or admin panel
             </p>
           </div>
 
@@ -36,7 +36,7 @@ import { AuthService } from '../../core/services/auth.service';
                 type="email"
                 class="form-control"
                 formControlName="email"
-                placeholder="admin@example.com"
+                placeholder="owner@business.in"
                 autocomplete="email"
               />
             </div>
@@ -60,10 +60,10 @@ import { AuthService } from '../../core/services/auth.service';
             >
               @if (submitting()) {
                 <span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>
-                Signing in...
+                Logging in...
               } @else {
                 <i class="fa-solid fa-right-to-bracket me-2"></i>
-                Sign In
+                Log In
               }
             </button>
           </form>

@@ -3,6 +3,8 @@ import { HttpErrorResponse } from '@angular/common/http';
 import { Component, inject, OnInit, signal } from '@angular/core';
 import { FormBuilder, ReactiveFormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
+import { formatStatusLabel, toSimpleUserError } from '../../core/config/app-copy.constants';
+import { IstDatePipe } from '../../shared/pipes/ist-date.pipe';
 import type { PaginationMeta, PlatformTenantSummary, TenantStatus } from '../platform-admin.models';
 import { PlatformAdminService } from '../platform-admin.service';
 import { ReasonConfirmModalComponent } from './reason-confirm-modal.component';
@@ -10,19 +12,27 @@ import { ReasonConfirmModalComponent } from './reason-confirm-modal.component';
 @Component({
   selector: 'app-tenants-list',
   standalone: true,
-  imports: [CommonModule, ReactiveFormsModule, RouterLink, ReasonConfirmModalComponent],
+  imports: [
+    CommonModule,
+    ReactiveFormsModule,
+    RouterLink,
+    ReasonConfirmModalComponent,
+    IstDatePipe,
+  ],
   template: `
     <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
       <div>
         <h1 class="h3 mb-1">
           <i class="fa-solid fa-building text-success me-2"></i>
-          Tenant Management
+          Manage Businesses
         </h1>
-        <p class="text-muted mb-0">Search, filter, inspect, and manage tenant lifecycle status.</p>
+        <p class="text-muted mb-0">
+          Search, filter, view details, and turn business workspaces on or off.
+        </p>
       </div>
       <a routerLink="/platform-admin" class="btn btn-outline-secondary btn-sm">
         <i class="fa-solid fa-arrow-left me-1"></i>
-        Overview
+        Summary
       </a>
     </div>
 
@@ -36,16 +46,16 @@ import { ReasonConfirmModalComponent } from './reason-confirm-modal.component';
               type="text"
               class="form-control form-control-sm"
               formControlName="search"
-              placeholder="Name, slug, or tenant UUID..."
+              placeholder="Name, slug, owner email, or tenant UUID..."
             />
           </div>
           <div class="col-md-2">
             <label for="tenant-status" class="form-label small fw-semibold">Status</label>
             <select id="tenant-status" class="form-select form-select-sm" formControlName="status">
               <option value="">All Statuses</option>
-              <option value="ACTIVE">ACTIVE</option>
-              <option value="SUSPENDED">SUSPENDED</option>
-              <option value="DELETED">DELETED</option>
+              <option value="ACTIVE">Active</option>
+              <option value="SUSPENDED">Turned Off</option>
+              <option value="DELETED">Deleted</option>
             </select>
           </div>
           <div class="col-md-2">
@@ -81,7 +91,7 @@ import { ReasonConfirmModalComponent } from './reason-confirm-modal.component';
     @if (loading()) {
       <div class="text-center py-5">
         <div class="spinner-border text-success" role="status"></div>
-        <p class="text-muted small mt-2">Loading tenants...</p>
+        <p class="text-muted small mt-2">Loading businesses...</p>
       </div>
     } @else if (errorMessage()) {
       <div
@@ -90,14 +100,14 @@ import { ReasonConfirmModalComponent } from './reason-confirm-modal.component';
       >
         <span><i class="fa-solid fa-triangle-exclamation me-2"></i>{{ errorMessage() }}</span>
         <button type="button" class="btn btn-outline-danger btn-sm" (click)="loadTenants()">
-          Retry
+          Try Again
         </button>
       </div>
     } @else if (tenants().length === 0) {
       <div class="card border-0 shadow-sm">
         <div class="card-body text-center text-muted py-5">
           <i class="fa-regular fa-folder-open fs-2 mb-2 d-block"></i>
-          No tenants match your current filters.
+          No businesses match your search or filters.
         </div>
       </div>
     } @else {
@@ -106,7 +116,8 @@ import { ReasonConfirmModalComponent } from './reason-confirm-modal.component';
           <table class="table table-hover align-middle mb-0">
             <thead class="table-light">
               <tr>
-                <th>Tenant</th>
+                <th>Business Workspace</th>
+                <th>Business Owner / Primary User</th>
                 <th>Status</th>
                 <th>Plan</th>
                 <th>Members</th>
@@ -124,18 +135,40 @@ import { ReasonConfirmModalComponent } from './reason-confirm-modal.component';
                     </div>
                   </td>
                   <td>
+                    @if (tenant.members && tenant.members.length > 0) {
+                      @let primary = tenant.members[0];
+                      <div class="fw-medium">
+                        {{ primary.name }}
+                        <span class="badge text-bg-light border text-secondary ms-1">
+                          {{ primary.roleName }}
+                        </span>
+                      </div>
+                      <div class="small text-muted">{{ primary.email }}</div>
+                      @if (tenant.membershipCount > 1) {
+                        <a
+                          [routerLink]="['/platform-admin/tenants', tenant.id, 'memberships']"
+                          class="small text-decoration-none"
+                        >
+                          +{{ tenant.membershipCount - 1 }} more
+                        </a>
+                      }
+                    } @else {
+                      <span class="small text-muted fst-italic">No members</span>
+                    }
+                  </td>
+                  <td>
                     <span
                       class="badge"
                       [class.text-bg-success]="tenant.status === 'ACTIVE'"
                       [class.text-bg-warning]="tenant.status === 'SUSPENDED'"
                       [class.text-bg-secondary]="tenant.status === 'DELETED'"
                     >
-                      {{ tenant.status }}
+                      {{ statusLabel(tenant.status) }}
                     </span>
                   </td>
-                  <td>{{ tenant.plan?.name ?? 'Default' }}</td>
+                  <td>{{ tenant.plan?.name ?? 'Default Plan' }}</td>
                   <td>{{ tenant.membershipCount }}</td>
-                  <td class="small text-muted">{{ tenant.createdAt | date: 'mediumDate' }}</td>
+                  <td class="small text-muted">{{ tenant.createdAt | istDate: 'date' }}</td>
                   <td class="text-end">
                     <div class="btn-group btn-group-sm">
                       <a
@@ -156,7 +189,7 @@ import { ReasonConfirmModalComponent } from './reason-confirm-modal.component';
                           class="btn btn-outline-danger"
                           (click)="openStatusModal(tenant, 'SUSPENDED')"
                         >
-                          Suspend
+                          Turn Off
                         </button>
                       } @else if (tenant.status === 'SUSPENDED') {
                         <button
@@ -164,7 +197,7 @@ import { ReasonConfirmModalComponent } from './reason-confirm-modal.component';
                           class="btn btn-outline-success"
                           (click)="openStatusModal(tenant, 'ACTIVE')"
                         >
-                          Reactivate
+                          Turn On
                         </button>
                       }
                     </div>
@@ -206,18 +239,20 @@ import { ReasonConfirmModalComponent } from './reason-confirm-modal.component';
 
     <app-reason-confirm-modal
       [open]="modalTarget() !== null"
-      [title]="modalTarget()?.targetStatus === 'SUSPENDED' ? 'Suspend Tenant' : 'Reactivate Tenant'"
+      [title]="
+        modalTarget()?.targetStatus === 'SUSPENDED' ? 'Turn Off Business' : 'Turn On Business'
+      "
       [description]="
         modalTarget()
-          ? 'Confirm status transition to ' +
-            modalTarget()!.targetStatus +
-            ' for tenant ' +
+          ? 'Please enter a reason to ' +
+            (modalTarget()!.targetStatus === 'SUSPENDED' ? 'turn off' : 'turn on') +
+            ' ' +
             modalTarget()!.tenant.name +
             '.'
           : ''
       "
       [confirmLabel]="
-        modalTarget()?.targetStatus === 'SUSPENDED' ? 'Suspend Tenant' : 'Reactivate Tenant'
+        modalTarget()?.targetStatus === 'SUSPENDED' ? 'Turn Off Business' : 'Turn On Business'
       "
       [destructive]="modalTarget()?.targetStatus === 'SUSPENDED'"
       [busy]="mutating()"
@@ -336,10 +371,14 @@ export class TenantsListComponent implements OnInit {
         this.mutating.set(false);
         this.modalError.set(
           err instanceof HttpErrorResponse
-            ? String(err.error?.error?.message ?? 'Failed to update tenant status.')
-            : 'Failed to update tenant status.',
+            ? toSimpleUserError(err.error?.error?.message, 'Could not update business status.')
+            : 'Could not update business status.',
         );
       },
     });
+  }
+
+  statusLabel(status: string): string {
+    return formatStatusLabel(status);
   }
 }

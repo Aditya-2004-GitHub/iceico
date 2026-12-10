@@ -13,7 +13,7 @@ import { TemplatesApiService } from './templates.service';
       <div>
         <h1 class="h3 mb-1">WhatsApp Templates</h1>
         <p class="text-muted mb-0">
-          Synchronize and inspect approved, pending, rejected, and paused Meta message templates.
+          Sync and view your approved, waiting, rejected, and paused WhatsApp message templates.
         </p>
       </div>
       <div class="d-flex flex-wrap gap-2 align-items-center">
@@ -87,11 +87,11 @@ import { TemplatesApiService } from './templates.service';
             <label class="form-label small text-muted mb-1">Status</label>
             <select class="form-select" [(ngModel)]="statusFilter" (change)="loadTemplates()">
               <option value="">All Statuses</option>
-              <option value="APPROVED">APPROVED</option>
-              <option value="PENDING">PENDING</option>
-              <option value="REJECTED">REJECTED</option>
-              <option value="PAUSED">PAUSED</option>
-              <option value="DISABLED">DISABLED</option>
+              <option value="APPROVED">Approved</option>
+              <option value="PENDING">Waiting</option>
+              <option value="REJECTED">Rejected</option>
+              <option value="PAUSED">Paused</option>
+              <option value="DISABLED">Turned Off</option>
             </select>
           </div>
         </div>

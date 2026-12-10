@@ -15,6 +15,7 @@ import {
 import { ContactsRepository } from './contacts.repository.js';
 import { ContactsController } from './contacts.controller.js';
 import {
+  bulkRecordConsentSchema,
   contactIdParamSchema,
   createContactSchema,
   importContactsCsvSchema,
@@ -59,6 +60,14 @@ export function createContactsRouter(
     bulkLimiter,
     validateBody(importContactsCsvSchema),
     controller.importCsv,
+  );
+  router.post(
+    '/bulk-consent',
+    requirePermission('contacts:write'),
+    requireCsrf,
+    bulkLimiter,
+    validateBody(bulkRecordConsentSchema),
+    controller.bulkRecordConsent,
   );
   router.post(
     '/',

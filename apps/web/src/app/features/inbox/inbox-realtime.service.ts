@@ -22,17 +22,19 @@ export class InboxRealtimeService implements OnDestroy {
   private hasConnectedOnce = false;
 
   readonly connectionState = signal<SocketConnectionState>('disconnected');
+  readonly authError = signal<string | null>(null);
   readonly events$ = new Subject<RealtimeEventEnvelope>();
   readonly reconnected$ = new Subject<void>();
 
   connect(): void {
     if (this.socket) {
-      if (!this.socket.connected) {
+      if (!this.socket.connected && !this.authError()) {
         this.socket.connect();
       }
       return;
     }
 
+    this.authError.set(null);
     this.connectionState.set('connecting');
     const socket = io('/', {
       path: '/socket.io',
@@ -46,6 +48,7 @@ export class InboxRealtimeService implements OnDestroy {
     socket.on('connect', () => {
       const wasReconnect = this.hasConnectedOnce;
       this.hasConnectedOnce = true;
+      this.authError.set(null);
       this.connectionState.set('connected');
       if (wasReconnect) {
         this.reconnected$.next();
@@ -53,11 +56,26 @@ export class InboxRealtimeService implements OnDestroy {
     });
 
     socket.on('disconnect', () => {
+      this.connectionState.set(
+        this.hasConnectedOnce && !this.authError() ? 'reconnecting' : 'disconnected',
+      );
+    });
+
+    socket.on('connect_error', (err: Error) => {
+      const code = err?.message ?? '';
+      if (code === 'UNAUTHORIZED' || code === 'SESSION_INVALID' || code === 'FORBIDDEN') {
+        this.authError.set('Please log in again to continue.');
+        this.connectionState.set('disconnected');
+        socket.disconnect();
+        return;
+      }
       this.connectionState.set(this.hasConnectedOnce ? 'reconnecting' : 'disconnected');
     });
 
-    socket.on('connect_error', () => {
-      this.connectionState.set(this.hasConnectedOnce ? 'reconnecting' : 'disconnected');
+    socket.on('session.revoked', () => {
+      this.authError.set('Your session has ended. Please log in again.');
+      this.connectionState.set('disconnected');
+      socket.disconnect();
     });
 
     for (const eventName of REALTIME_EVENTS) {
@@ -69,6 +87,20 @@ export class InboxRealtimeService implements OnDestroy {
     }
 
     this.socket = socket;
+  }
+
+  ensureConnected(): void {
+    if (this.authError()) {
+      return;
+    }
+    if (!this.socket) {
+      this.connect();
+      return;
+    }
+    if (!this.socket.connected) {
+      this.connectionState.set('reconnecting');
+      this.socket.connect();
+    }
   }
 
   subscribeConversation(conversationId: string): void {

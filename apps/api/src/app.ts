@@ -4,7 +4,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 import type { DatabaseService, PrismaClient } from '@whatsapp-saas/database';
 import { APP_CONSTANTS } from '@whatsapp-saas/shared-config';
-import type { ApiEnv } from './config/env.js';
+import { resolveTrustProxySetting, type ApiEnv } from './config/env.js';
 import type { AppLogger } from './common/logger/logger.js';
 import { DevMailAdapter, type MailAdapter } from './infrastructure/mail/mail.adapter.js';
 import { requestIdMiddleware } from './common/middleware/request-id.middleware.js';
@@ -54,6 +54,7 @@ export function createApp({
   const app = express();
 
   app.disable('x-powered-by');
+  app.set('trust proxy', resolveTrustProxySetting(env.NODE_ENV, env.TRUST_PROXY));
   app.use(requestIdMiddleware);
   app.use((req, res, next) => {
     const start = Date.now();

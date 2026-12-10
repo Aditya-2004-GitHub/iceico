@@ -18,6 +18,7 @@ import { ConflictError, NotFoundError, ValidationError } from '../../common/erro
 import { parseContactsCsv, serializeContactsToCsv } from './contacts.csv.js';
 import { normalizePhoneE164 } from './contacts.phone.js';
 import type {
+  BulkRecordConsentDto,
   CreateContactDto,
   ImportContactsCsvDto,
   ListContactsQueryDto,
@@ -185,20 +186,18 @@ export class ContactsRepository {
       }
 
       const skip = (query.page - 1) * query.pageSize;
-      const [total, rows] = await Promise.all([
-        tx.contact.count({ where }),
-        tx.contact.findMany({
-          where,
-          orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
-          skip,
-          take: query.pageSize,
-          include: {
-            groupMemberships: {
-              include: { group: { select: { id: true, name: true } } },
-            },
+      const total = await tx.contact.count({ where });
+      const rows = await tx.contact.findMany({
+        where,
+        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+        skip,
+        take: query.pageSize,
+        include: {
+          groupMemberships: {
+            include: { group: { select: { id: true, name: true } } },
           },
-        }),
-      ]);
+        },
+      });
 
       return {
         items: rows.map(mapContactDto),
@@ -237,26 +236,24 @@ export class ContactsRepository {
         throw new NotFoundError('Contact not found');
       }
 
-      const [latestMarketing, latestTransactional] = await Promise.all([
-        tx.consentRecord.findFirst({
-          where: {
-            tenantId,
-            contactId: row.id,
-            purpose: { in: [...MARKETING_CONSENT_PURPOSES] },
-          },
-          orderBy: CONSENT_RECORD_ORDER_BY,
-          select: { purpose: true, status: true },
-        }),
-        tx.consentRecord.findFirst({
-          where: {
-            tenantId,
-            contactId: row.id,
-            purpose: { in: [...TRANSACTIONAL_CONSENT_PURPOSES] },
-          },
-          orderBy: CONSENT_RECORD_ORDER_BY,
-          select: { purpose: true, status: true },
-        }),
-      ]);
+      const latestMarketing = await tx.consentRecord.findFirst({
+        where: {
+          tenantId,
+          contactId: row.id,
+          purpose: { in: [...MARKETING_CONSENT_PURPOSES] },
+        },
+        orderBy: CONSENT_RECORD_ORDER_BY,
+        select: { purpose: true, status: true },
+      });
+      const latestTransactional = await tx.consentRecord.findFirst({
+        where: {
+          tenantId,
+          contactId: row.id,
+          purpose: { in: [...TRANSACTIONAL_CONSENT_PURPOSES] },
+        },
+        orderBy: CONSENT_RECORD_ORDER_BY,
+        select: { purpose: true, status: true },
+      });
       const suppressionRecords = [
         ...(latestMarketing ? [latestMarketing] : []),
         ...(latestTransactional ? [latestTransactional] : []),
@@ -562,26 +559,24 @@ export class ContactsRepository {
       if (!contact) {
         throw new NotFoundError('Contact not found');
       }
-      const [latestMarketing, latestTransactional] = await Promise.all([
-        tx.consentRecord.findFirst({
-          where: {
-            tenantId,
-            contactId,
-            purpose: { in: [...MARKETING_CONSENT_PURPOSES] },
-          },
-          orderBy: CONSENT_RECORD_ORDER_BY,
-          select: { purpose: true, status: true },
-        }),
-        tx.consentRecord.findFirst({
-          where: {
-            tenantId,
-            contactId,
-            purpose: { in: [...TRANSACTIONAL_CONSENT_PURPOSES] },
-          },
-          orderBy: CONSENT_RECORD_ORDER_BY,
-          select: { purpose: true, status: true },
-        }),
-      ]);
+      const latestMarketing = await tx.consentRecord.findFirst({
+        where: {
+          tenantId,
+          contactId,
+          purpose: { in: [...MARKETING_CONSENT_PURPOSES] },
+        },
+        orderBy: CONSENT_RECORD_ORDER_BY,
+        select: { purpose: true, status: true },
+      });
+      const latestTransactional = await tx.consentRecord.findFirst({
+        where: {
+          tenantId,
+          contactId,
+          purpose: { in: [...TRANSACTIONAL_CONSENT_PURPOSES] },
+        },
+        orderBy: CONSENT_RECORD_ORDER_BY,
+        select: { purpose: true, status: true },
+      });
       const records = [
         ...(latestMarketing ? [latestMarketing] : []),
         ...(latestTransactional ? [latestTransactional] : []),
@@ -815,6 +810,72 @@ export class ContactsRepository {
           createdAt: r.createdAt.toISOString(),
         })),
       );
+    });
+  }
+
+  async bulkRecordConsent(
+    tenantId: string,
+    userId: string,
+    dto: BulkRecordConsentDto,
+    ip?: string,
+  ): Promise<{ updatedCount: number; status: 'OPTED_IN' | 'OPTED_OUT' }> {
+    return this.db.withTenantAndUserContext(tenantId, userId, async (tx) => {
+      const uniqueIds = Array.from(new Set(dto.contactIds));
+      const contacts = await tx.contact.findMany({
+        where: {
+          tenantId,
+          id: { in: uniqueIds },
+          deletedAt: null,
+        },
+        select: { id: true },
+      });
+
+      if (contacts.length === 0) {
+        return { updatedCount: 0, status: dto.status };
+      }
+
+      const targetIds = contacts.map((c) => c.id);
+      const capturedAt = new Date();
+      const updatesPrimaryConsent = dto.purpose === 'whatsapp_marketing' || dto.purpose === 'all';
+
+      await tx.consentRecord.createMany({
+        data: targetIds.map((contactId) => ({
+          tenantId,
+          contactId,
+          purpose: dto.purpose,
+          status: dto.status,
+          source: dto.source,
+          capturedAt,
+          evidenceRef: dto.evidenceRef ?? null,
+        })),
+      });
+
+      await tx.contact.updateMany({
+        where: { tenantId, id: { in: targetIds } },
+        data: {
+          ...(updatesPrimaryConsent ? { consentStatus: dto.status } : {}),
+          lastConsentAt: capturedAt,
+          lastConsentSource: dto.source,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          actorUserId: userId,
+          action: 'contact.consent_bulk_updated',
+          resourceType: 'contact',
+          ip: ip ?? null,
+          metadataJson: {
+            updatedCount: targetIds.length,
+            status: dto.status,
+            purpose: dto.purpose,
+            source: dto.source,
+          },
+        },
+      });
+
+      return { updatedCount: targetIds.length, status: dto.status };
     });
   }
 }

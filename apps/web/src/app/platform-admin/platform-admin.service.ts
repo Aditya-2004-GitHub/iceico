@@ -3,6 +3,8 @@ import { inject, Injectable } from '@angular/core';
 import { map, Observable } from 'rxjs';
 import { environment } from '../../environments/environment';
 import type {
+  AddTenantOwnerRequest,
+  AddTenantOwnerResponse,
   ListMembershipsQuery,
   ListTenantsQuery,
   PaginatedResponse,
@@ -10,6 +12,8 @@ import type {
   PlatformTenantDetail,
   PlatformTenantMembership,
   PlatformTenantSummary,
+  TransferOwnershipRequest,
+  TransferOwnershipResponse,
 } from './platform-admin.models';
 
 interface ApiSuccessEnvelope<T> {
@@ -106,6 +110,44 @@ export class PlatformAdminService {
       .request<ApiSuccessEnvelope<{ removed: true; membershipId: string; tenantId: string }>>(
         'DELETE',
         `${this.baseUrl}/tenants/${tenantId}/memberships/${membershipId}`,
+        { body: { reason } },
+      )
+      .pipe(map((res) => res.data));
+  }
+
+  addTenantOwner(
+    tenantId: string,
+    payload: AddTenantOwnerRequest,
+  ): Observable<AddTenantOwnerResponse> {
+    return this.http
+      .post<ApiSuccessEnvelope<AddTenantOwnerResponse>>(
+        `${this.baseUrl}/tenants/${tenantId}/owners`,
+        payload,
+      )
+      .pipe(map((res) => res.data));
+  }
+
+  transferOwnership(
+    tenantId: string,
+    payload: TransferOwnershipRequest,
+  ): Observable<TransferOwnershipResponse> {
+    return this.http
+      .post<ApiSuccessEnvelope<TransferOwnershipResponse>>(
+        `${this.baseUrl}/tenants/${tenantId}/owners/transfer`,
+        payload,
+      )
+      .pipe(map((res) => res.data));
+  }
+
+  removeTenantOwner(
+    tenantId: string,
+    membershipId: string,
+    reason: string,
+  ): Observable<{ removed: true; membershipId: string; tenantId: string }> {
+    return this.http
+      .request<ApiSuccessEnvelope<{ removed: true; membershipId: string; tenantId: string }>>(
+        'DELETE',
+        `${this.baseUrl}/tenants/${tenantId}/owners/${membershipId}`,
         { body: { reason } },
       )
       .pipe(map((res) => res.data));

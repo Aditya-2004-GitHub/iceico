@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import type { Request, Response } from 'express';
 import type { ApiEnv } from '../../config/env.js';
 import { buildSuccessResponse } from '../../common/utils/api-response.js';
@@ -81,6 +82,25 @@ export class AuthController {
     const { tokens, user } = await this.service.login(req.body, this.meta(req));
     setAuthCookies(res, tokens, this.env);
     res.status(200).json(buildSuccessResponse({ user }, this.requestId(res)));
+  };
+
+  csrf = async (req: Request, res: Response): Promise<void> => {
+    const rotate = req.query['rotate'] === '1' || req.query['rotate'] === 'true';
+    const existing = req.cookies?.[CSRF_COOKIE_NAME];
+    const csrfToken =
+      !rotate && typeof existing === 'string' && existing.length >= 16
+        ? existing
+        : randomBytes(32).toString('base64url');
+
+    res.cookie(CSRF_COOKIE_NAME, csrfToken, {
+      httpOnly: false,
+      secure: this.env.cookieSecure,
+      sameSite: this.env.COOKIE_SAME_SITE,
+      maxAge: this.env.REFRESH_TOKEN_TTL_DAYS * 24 * 60 * 60 * 1000,
+      path: '/',
+    });
+
+    res.status(200).json(buildSuccessResponse({ csrfToken }, this.requestId(res)));
   };
 
   refresh = async (req: Request, res: Response): Promise<void> => {

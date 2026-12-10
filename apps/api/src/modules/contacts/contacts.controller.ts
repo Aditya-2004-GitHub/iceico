@@ -5,6 +5,7 @@ import type { ContactsRepository } from './contacts.repository.js';
 import {
   contactIdParamSchema,
   listContactsQuerySchema,
+  type BulkRecordConsentDto,
   type CreateContactDto,
   type ImportContactsCsvDto,
   type RecordConsentDto,
@@ -112,6 +113,26 @@ export class ContactsController {
         idempotent: result.idempotent,
       },
       'Contact consent recorded',
+    );
+    res.status(200).json(buildSuccessResponse(result, requestId));
+  };
+
+  bulkRecordConsent = async (req: Request, res: Response): Promise<void> => {
+    const requestId = String(res.locals.requestId ?? 'unknown');
+    const dto = req.body as BulkRecordConsentDto;
+    const result = await this.repository.bulkRecordConsent(
+      req.tenant!.tenantId,
+      req.auth!.userId,
+      dto,
+      req.ip,
+    );
+    this.logger?.info(
+      {
+        tenantId: req.tenant!.tenantId,
+        updatedCount: result.updatedCount,
+        consentStatus: result.status,
+      },
+      'Bulk contact consent recorded',
     );
     res.status(200).json(buildSuccessResponse(result, requestId));
   };

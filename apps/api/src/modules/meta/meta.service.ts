@@ -65,12 +65,15 @@ export class MetaService {
   ) {}
 
   getEmbeddedSignupConfig(): EmbeddedSignupConfigDto {
-    const configured = Boolean(this.env.META_APP_ID && this.env.META_CONFIG_ID);
+    const appId = this.env.META_APP_ID?.trim() || null;
+    const configId =
+      this.env.META_EMBEDDED_SIGNUP_CONFIG_ID?.trim() || this.env.META_CONFIG_ID?.trim() || null;
+    const configured = Boolean(appId && configId);
     return {
       configured,
       mode: 'development',
-      appId: this.env.META_APP_ID ?? null,
-      configId: this.env.META_CONFIG_ID ?? null,
+      appId,
+      configId,
       graphApiVersion: this.env.META_GRAPH_API_VERSION,
       embeddedSignupVersion: this.env.META_EMBEDDED_SIGNUP_VERSION,
       redirectUri: this.env.META_OAUTH_REDIRECT_URI ?? null,
@@ -187,6 +190,7 @@ export class MetaService {
         mode: 'development',
         graphApiVersion: this.env.META_GRAPH_API_VERSION,
         embeddedSignupVersion: this.env.META_EMBEDDED_SIGNUP_VERSION,
+        businessId: dto.businessId ?? null,
         currency: wabaInfo.currency ?? null,
         timezoneId: wabaInfo.timezoneId ?? null,
         tokenStatus: 'VALIDATED_NOT_PERSISTED',

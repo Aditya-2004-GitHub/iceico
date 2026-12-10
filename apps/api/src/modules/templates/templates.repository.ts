@@ -78,18 +78,16 @@ export class TemplatesRepository {
       }
 
       const skip = (query.page - 1) * query.pageSize;
-      const [total, rows] = await Promise.all([
-        tx.messageTemplate.count({ where }),
-        tx.messageTemplate.findMany({
-          where,
-          orderBy: [{ updatedAt: 'desc' }, { name: 'asc' }],
-          skip,
-          take: query.pageSize,
-          include: {
-            waba: { select: { metaWabaId: true, displayName: true } },
-          },
-        }),
-      ]);
+      const total = await tx.messageTemplate.count({ where });
+      const rows = await tx.messageTemplate.findMany({
+        where,
+        orderBy: [{ updatedAt: 'desc' }, { name: 'asc' }],
+        skip,
+        take: query.pageSize,
+        include: {
+          waba: { select: { metaWabaId: true, displayName: true } },
+        },
+      });
 
       return {
         items: rows.map((row) => ({

@@ -5,6 +5,7 @@ export const apiEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'staging', 'production']).default('development'),
   API_PORT: z.coerce.number().int().min(1).max(65535).default(4000),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+  TRUST_PROXY: z.string().trim().optional(),
   CORS_ALLOWED_ORIGINS: z.string().default('http://localhost:4200'),
   RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
   RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().positive().default(100),
@@ -36,6 +37,7 @@ export const apiEnvSchema = z.object({
   AUTH_RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().positive().default(20),
   META_APP_ID: z.string().trim().optional(),
   META_APP_SECRET: z.string().trim().optional(),
+  META_EMBEDDED_SIGNUP_CONFIG_ID: z.string().trim().optional(),
   META_CONFIG_ID: z.string().trim().optional(),
   META_GRAPH_API_VERSION: z
     .string()
@@ -64,6 +66,36 @@ export type ApiEnv = Omit<z.infer<typeof apiEnvSchema>, 'COOKIE_SECURE'> & {
   cookieSecure: boolean;
 };
 
+export function resolveTrustProxySetting(
+  nodeEnv: ApiEnv['NODE_ENV'],
+  rawTrustProxy?: string,
+): boolean | number | string | string[] {
+  const val = rawTrustProxy?.trim();
+  if (!val) {
+    // Local dev (e.g. ngrok) and test runners connect over loopback; production fails closed unless configured.
+    return nodeEnv === 'development' || nodeEnv === 'test' ? 'loopback' : false;
+  }
+  const lower = val.toLowerCase();
+  if (lower === 'true' || val === '*') {
+    throw new Error(
+      'TRUST_PROXY=true or * is unsafe; specify "loopback", a hop count (e.g. 1), or explicit proxy IP/CIDR',
+    );
+  }
+  if (lower === 'false' || val === '0') {
+    return false;
+  }
+  if (/^\d+$/.test(val)) {
+    return Number(val);
+  }
+  if (val.includes(',')) {
+    return val
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+  }
+  return val;
+}
+
 export function parseApiEnv(raw: Record<string, string | undefined> = process.env): ApiEnv {
   const parsed = apiEnvSchema.safeParse(raw);
   if (!parsed.success) {
@@ -82,7 +114,12 @@ export function parseApiEnv(raw: Record<string, string | undefined> = process.en
 
   if (
     parsed.data.NODE_ENV === 'production' &&
-    Boolean(parsed.data.META_APP_ID || parsed.data.META_APP_SECRET || parsed.data.META_CONFIG_ID) &&
+    Boolean(
+      parsed.data.META_APP_ID ||
+      parsed.data.META_APP_SECRET ||
+      parsed.data.META_EMBEDDED_SIGNUP_CONFIG_ID ||
+      parsed.data.META_CONFIG_ID,
+    ) &&
     !parsed.data.META_TOKEN_ENCRYPTION_KEY
   ) {
     throw new Error(
@@ -94,6 +131,8 @@ export function parseApiEnv(raw: Record<string, string | undefined> = process.en
     parsed.data.COOKIE_SECURE !== undefined
       ? parsed.data.COOKIE_SECURE
       : parsed.data.NODE_ENV === 'production';
+
+  resolveTrustProxySetting(parsed.data.NODE_ENV, parsed.data.TRUST_PROXY);
 
   return {
     ...parsed.data,

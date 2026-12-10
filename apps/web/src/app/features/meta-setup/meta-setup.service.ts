@@ -39,6 +39,7 @@ export interface EmbeddedSignupCallbackPayload {
   code?: string;
   wabaId?: string;
   phoneNumberId?: string;
+  businessId?: string;
   currentStep?: string;
   errorMessage?: string;
 }

@@ -1,4 +1,12 @@
-import 'dotenv/config';
+import dotenv from 'dotenv';
+import { existsSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const rootEnvPath = resolve(dirname(fileURLToPath(import.meta.url)), '../../../.env');
+dotenv.config({
+  path: existsSync(resolve(process.cwd(), '.env')) ? resolve(process.cwd(), '.env') : rootEnvPath,
+});
 import { Redis } from 'ioredis';
 import { Queue, type ConnectionOptions } from 'bullmq';
 import { getSharedDatabaseService } from '@whatsapp-saas/database';
@@ -19,6 +27,22 @@ import { createRedisWorkerRealtimePublisher } from './realtime/outbox-publisher.
 async function bootstrap(): Promise<void> {
   const env = parseWorkerEnv();
   const logger = createWorkerLogger(env.LOG_LEVEL);
+
+  logger.info(
+    {
+      nodeEnv: env.NODE_ENV,
+      metaAppId: env.META_APP_ID ?? null,
+      graphApiVersion: env.META_GRAPH_API_VERSION,
+      devTestOverrideConfigured: Boolean(env.META_TEST_ACCESS_TOKEN),
+      configuredTestWabaId: env.META_TEST_WABA_ID ?? null,
+    },
+    'Worker Meta configuration loaded',
+  );
+  if (env.META_TEST_ACCESS_TOKEN && !env.META_TEST_WABA_ID) {
+    logger.warn(
+      'META_TEST_ACCESS_TOKEN is set without META_TEST_WABA_ID; dev token override will not match any WABA',
+    );
+  }
 
   const db = getSharedDatabaseService({ databaseUrl: env.APP_DATABASE_URL, logger });
   await db.connect();
@@ -72,6 +96,7 @@ async function bootstrap(): Promise<void> {
     createWorkerMetaSender(env.META_GRAPH_API_VERSION),
     {
       nodeEnv: env.NODE_ENV,
+      metaAppId: env.META_APP_ID,
       encryptionSecret: env.META_TOKEN_ENCRYPTION_KEY ?? env.ACCESS_TOKEN_SECRET,
       previousEncryptionSecret: env.META_TOKEN_ENCRYPTION_KEY_PREVIOUS,
       testAccessToken: env.META_TEST_ACCESS_TOKEN,

@@ -150,18 +150,16 @@ export class ConversationsRepository {
         };
       }
 
-      const [rows, unreadConversations] = await Promise.all([
-        tx.conversation.findMany({
-          where,
-          include: CONVERSATION_INCLUDE,
-          orderBy: [{ lastMessageAt: { sort: 'desc', nulls: 'last' } }, { id: 'desc' }],
-          take: query.limit + 1,
-          ...(query.cursor ? { cursor: { id: query.cursor }, skip: 1 } : {}),
-        }),
-        tx.conversation.count({
-          where: { tenantId, unreadCount: { gt: 0 } },
-        }),
-      ]);
+      const rows = await tx.conversation.findMany({
+        where,
+        include: CONVERSATION_INCLUDE,
+        orderBy: [{ lastMessageAt: { sort: 'desc', nulls: 'last' } }, { id: 'desc' }],
+        take: query.limit + 1,
+        ...(query.cursor ? { cursor: { id: query.cursor }, skip: 1 } : {}),
+      });
+      const unreadConversations = await tx.conversation.count({
+        where: { tenantId, unreadCount: { gt: 0 } },
+      });
 
       const hasMore = rows.length > query.limit;
       const sliced = hasMore ? rows.slice(0, query.limit) : rows;

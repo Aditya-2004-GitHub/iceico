@@ -36,10 +36,10 @@ const EXCLUSION_REASONS: CampaignExclusionReasonDto[] = [
     <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-4">
       <div>
         <h1 class="h3 mb-1">
-          {{ campaignId() ? 'Configure Campaign Draft' : 'Create Campaign' }}
+          {{ campaignId() ? 'Edit Campaign Draft' : 'Create Campaign' }}
         </h1>
         <p class="text-muted mb-0">
-          Configure campaign details, template metadata, and immutable audience snapshots.
+          Set up your campaign details, message template, and customer list.
         </p>
       </div>
       <a class="btn btn-outline-secondary btn-sm" routerLink="/campaigns">
@@ -56,7 +56,7 @@ const EXCLUSION_REASONS: CampaignExclusionReasonDto[] = [
             role="status"
             aria-hidden="true"
           ></span>
-          Loading campaign workspace...
+          Loading campaign details...
         </div>
       </div>
     } @else {
@@ -153,7 +153,8 @@ const EXCLUSION_REASONS: CampaignExclusionReasonDto[] = [
                   type="text"
                   class="form-control mb-3"
                   placeholder="e.g. en_US"
-                  [(ngModel)]="templateLanguageFilter"
+                  [ngModel]="templateLanguageFilter()"
+                  (ngModelChange)="templateLanguageFilter.set($event)"
                 />
 
                 <label for="wizTemplateSelect" class="form-label fw-semibold">
@@ -162,8 +163,8 @@ const EXCLUSION_REASONS: CampaignExclusionReasonDto[] = [
                 <select
                   id="wizTemplateSelect"
                   class="form-select"
-                  [(ngModel)]="selectedTemplateId"
-                  (ngModelChange)="onTemplateChanged()"
+                  [ngModel]="selectedTemplateId()"
+                  (ngModelChange)="onTemplateChanged($event)"
                 >
                   <option value="">No template selected (draft only)</option>
                   @for (tpl of filteredTemplates(); track tpl.id) {
@@ -482,8 +483,13 @@ const EXCLUSION_REASONS: CampaignExclusionReasonDto[] = [
                 @if (selectedTemplate()) {
                   {{ selectedTemplate()!.name }} ({{ selectedTemplate()!.language }} ·
                   {{ selectedTemplate()!.status }})
+                  @if (selectedTemplate()!.status !== 'APPROVED') {
+                    <span class="text-warning-emphasis small ms-1">
+                      — Only APPROVED templates can be scheduled or sent.
+                    </span>
+                  }
                 } @else {
-                  None (Draft only)
+                  None (Draft only — select an APPROVED template in Step 2 before sending)
                 }
               </dd>
 
@@ -589,8 +595,8 @@ export class CampaignWizardComponent implements OnInit {
   description = '';
   campaignType: CampaignTypeDto = 'BROADCAST';
   scheduledAtLocal = '';
-  selectedTemplateId = '';
-  templateLanguageFilter = '';
+  readonly selectedTemplateId = signal('');
+  readonly templateLanguageFilter = signal('');
   templateVariables: Record<number, string> = {};
   filterConsentStatus: ContactConsentStatus | '' = '';
   filterSearch = '';
@@ -598,14 +604,15 @@ export class CampaignWizardComponent implements OnInit {
   batchSize = 100;
 
   readonly filteredTemplates = computed(() => {
-    const lang = this.templateLanguageFilter.trim().toLowerCase();
+    const lang = this.templateLanguageFilter().trim().toLowerCase();
     if (!lang) return this.templates();
     return this.templates().filter((t) => t.language.toLowerCase().includes(lang));
   });
 
   readonly selectedTemplate = computed(() => {
-    if (!this.selectedTemplateId) return null;
-    return this.templates().find((t) => t.id === this.selectedTemplateId) ?? null;
+    const id = this.selectedTemplateId();
+    if (!id) return null;
+    return this.templates().find((t) => t.id === id) ?? null;
   });
 
   readonly templatePreview = computed(() => parseTemplatePreview(this.selectedTemplate()));
@@ -663,7 +670,7 @@ export class CampaignWizardComponent implements OnInit {
     this.name = camp.name;
     this.description = camp.description ?? '';
     this.campaignType = camp.campaignType;
-    this.selectedTemplateId = camp.templateId ?? '';
+    this.selectedTemplateId.set(camp.templateId ?? '');
     this.scheduledAtLocal = formatUtcIsoToLocalDateTimeInput(camp.scheduledAt);
     const audience = camp.config['audience'] as
       { groupIds?: unknown; filters?: Record<string, unknown> } | undefined;
@@ -709,7 +716,10 @@ export class CampaignWizardComponent implements OnInit {
     this.onAudienceInputChanged();
   }
 
-  onTemplateChanged(): void {
+  onTemplateChanged(nextId?: string): void {
+    if (nextId !== undefined) {
+      this.selectedTemplateId.set(nextId);
+    }
     this.templateVariables = {};
   }
 
@@ -761,7 +771,7 @@ export class CampaignWizardComponent implements OnInit {
       name: this.name.trim(),
       description: this.description.trim() || null,
       campaignType: this.campaignType,
-      templateId: this.selectedTemplateId || null,
+      templateId: this.selectedTemplateId() || null,
       scheduledAt: scheduledIso,
       ...(!this.loadedCampaign() || this.loadedCampaign()!.materializationStatus === 'NOT_STARTED'
         ? { config }

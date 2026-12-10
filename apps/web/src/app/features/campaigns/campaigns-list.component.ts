@@ -16,9 +16,7 @@ import { CampaignsApiService, extractCampaignApiError } from './campaigns.servic
     <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-4">
       <div>
         <h1 class="h3 mb-1">Campaigns</h1>
-        <p class="text-muted mb-0">
-          Create, configure, and materialize immutable audience snapshots for WhatsApp campaigns.
-        </p>
+        <p class="text-muted mb-0">Create and manage bulk WhatsApp campaigns and customer lists.</p>
       </div>
       <a class="btn btn-success btn-sm" routerLink="/campaigns/new">
         <i class="fa-solid fa-plus me-1"></i>
@@ -34,7 +32,7 @@ import { CampaignsApiService, extractCampaignApiError } from './campaigns.servic
         <span>{{ error() }}</span>
         <button type="button" class="btn btn-outline-danger btn-sm" (click)="loadCampaigns(false)">
           <i class="fa-solid fa-rotate-right me-1"></i>
-          Retry
+          Try Again
         </button>
       </div>
     }
@@ -60,8 +58,7 @@ import { CampaignsApiService, extractCampaignApiError } from './campaigns.servic
               Delete Draft Campaign "{{ pendingDelete()!.name }}"?
             </div>
             <div class="small text-muted">
-              This action permanently deletes the unmaterialized draft campaign and cannot be
-              undone.
+              This will permanently delete this draft campaign and cannot be undone.
             </div>
           </div>
           <div class="d-flex gap-2">

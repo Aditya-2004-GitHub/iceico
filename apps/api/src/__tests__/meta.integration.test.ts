@@ -90,7 +90,7 @@ describe('Meta Embedded Signup, Tenant Isolation & Webhook Integration', () => {
     RATE_LIMIT_MAX_REQUESTS: '1000',
     META_APP_ID: '999888777666',
     META_APP_SECRET: 'meta_super_secret_app_secret_do_not_leak',
-    META_CONFIG_ID: '111222333444',
+    META_EMBEDDED_SIGNUP_CONFIG_ID: '111222333444',
     META_GRAPH_API_VERSION: 'v26.0',
     META_EMBEDDED_SIGNUP_VERSION: 'v4',
     META_WEBHOOK_VERIFY_TOKEN: 'meta_verify_token_secret_abc',
@@ -321,7 +321,9 @@ describe('Meta Embedded Signup, Tenant Isolation & Webhook Integration', () => {
       .get('/api/v1/meta/embedded-signup/config')
       .set('Cookie', toCookieHeader(ownerACookies));
     expect(configRes.status).toBe(200);
+    expect(configRes.body.data.configured).toBe(true);
     expect(configRes.body.data.appId).toBe(env.META_APP_ID);
+    expect(configRes.body.data.configId).toBe(env.META_EMBEDDED_SIGNUP_CONFIG_ID);
     expect(JSON.stringify(configRes.body)).not.toContain(env.META_APP_SECRET!);
     expect(JSON.stringify(configRes.body)).not.toContain(env.META_WEBHOOK_VERIFY_TOKEN!);
 

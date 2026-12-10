@@ -67,6 +67,7 @@ export class MessagesApiService {
   sendTemplate(payload: {
     contactId: string;
     templateId: string;
+    components?: Array<Record<string, unknown>>;
     purpose?: 'whatsapp_marketing' | 'whatsapp_transactional' | 'whatsapp_utility';
     idempotencyKey?: string;
   }): Observable<{ message: MessageDto; idempotent: boolean; dispatched: boolean }> {

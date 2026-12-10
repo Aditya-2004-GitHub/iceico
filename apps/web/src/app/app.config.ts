@@ -10,7 +10,7 @@ export const appConfig: ApplicationConfig = {
   providers: [
     provideBrowserGlobalErrorListeners(),
     provideRouter(routes),
-    provideHttpClient(withInterceptors([credentialsCsrfInterceptor, apiErrorInterceptor])),
+    provideHttpClient(withInterceptors([apiErrorInterceptor, credentialsCsrfInterceptor])),
     { provide: ErrorHandler, useClass: GlobalErrorHandler },
   ],
 };

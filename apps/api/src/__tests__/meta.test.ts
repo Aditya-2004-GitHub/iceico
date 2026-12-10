@@ -3,8 +3,10 @@ import { dirname, resolve } from 'node:path';
 import { createHmac } from 'node:crypto';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
+import { parseApiEnv } from '../config/env.js';
 import { createLogger } from '../common/logger/logger.js';
 import { MetaGraphClient } from '../modules/meta/meta.client.js';
+import { MetaService } from '../modules/meta/meta.service.js';
 import {
   getRequiredRealMetaConfig,
   getSendTestTemplateConfig,
@@ -438,5 +440,83 @@ describe('Meta Integration Unit Tests', () => {
     const serialized = JSON.stringify(summary);
     expect(serialized).not.toContain('Sensitive customer message text');
     expect(serialized).not.toContain('919876543210');
+  });
+
+  it('reads META_EMBEDDED_SIGNUP_CONFIG_ID for Embedded Signup config and handles missing configId', () => {
+    const baseEnv = {
+      NODE_ENV: 'test',
+      APP_DATABASE_URL: 'postgresql://app_user:pw@localhost:5433/db',
+      AUTH_DATABASE_URL: 'postgresql://auth_user:pw@localhost:5433/db',
+      PLATFORM_ADMIN_DATABASE_URL: 'postgresql://admin_user:pw@localhost:5433/db',
+      INGEST_DATABASE_URL: 'postgresql://ingest_user:pw@localhost:5433/db',
+      META_APP_ID: 'app_12345',
+      META_APP_SECRET: 'secret_should_never_be_exposed',
+    };
+
+    const configuredEnv = parseApiEnv({
+      ...baseEnv,
+      META_EMBEDDED_SIGNUP_CONFIG_ID: 'es_cfg_987654321',
+      META_CONFIG_ID: 'legacy_cfg_111',
+    });
+    const service = new MetaService(
+      {} as never,
+      new MetaGraphClient({ graphApiVersion: configuredEnv.META_GRAPH_API_VERSION }),
+      configuredEnv,
+    );
+    expect(service.getEmbeddedSignupConfig()).toEqual({
+      configured: true,
+      mode: 'development',
+      appId: 'app_12345',
+      configId: 'es_cfg_987654321',
+      graphApiVersion: 'v26.0',
+      embeddedSignupVersion: 'v4',
+      redirectUri: null,
+      credentialEncryptionReady: false,
+    });
+
+    const missingEnv = parseApiEnv({
+      ...baseEnv,
+      META_EMBEDDED_SIGNUP_CONFIG_ID: '   ',
+    });
+    const missingService = new MetaService(
+      {} as never,
+      new MetaGraphClient({ graphApiVersion: missingEnv.META_GRAPH_API_VERSION }),
+      missingEnv,
+    );
+    expect(missingService.getEmbeddedSignupConfig()).toEqual({
+      configured: false,
+      mode: 'development',
+      appId: 'app_12345',
+      configId: null,
+      graphApiVersion: 'v26.0',
+      embeddedSignupVersion: 'v4',
+      redirectUri: null,
+      credentialEncryptionReady: false,
+    });
+  });
+
+  it('returns a clear restart-signup error when Meta rejects an expired or used authorization code', async () => {
+    const client = new MetaGraphClient({
+      graphApiVersion: 'v27.0',
+      appId: '12345',
+      appSecret: 'super_secret',
+      fetchFn: vi.fn<typeof fetch>().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            error: {
+              message: 'This authorization code has been used.',
+              type: 'OAuthException',
+              code: 100,
+            },
+          }),
+          { status: 400 },
+        ),
+      ),
+    });
+
+    await expect(client.exchangeCodeForToken('used_code_123')).rejects.toMatchObject({
+      statusCode: 400,
+      code: 'META_OAUTH_CODE_EXPIRED',
+    });
   });
 });

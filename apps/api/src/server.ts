@@ -1,4 +1,12 @@
-import 'dotenv/config';
+import dotenv from 'dotenv';
+import { existsSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const rootEnvPath = resolve(dirname(fileURLToPath(import.meta.url)), '../../../.env');
+dotenv.config({
+  path: existsSync(resolve(process.cwd(), '.env')) ? resolve(process.cwd(), '.env') : rootEnvPath,
+});
 import { createDatabaseService, getSharedDatabaseService } from '@whatsapp-saas/database';
 import { parseApiEnv } from './config/env.js';
 import { createLogger } from './common/logger/logger.js';
@@ -19,6 +27,16 @@ import { runTenantRecoverySweep } from './recovery.js';
 async function bootstrap(): Promise<void> {
   const env = parseApiEnv();
   const logger = createLogger(env.LOG_LEVEL, 'api');
+  logger.info(
+    {
+      nodeEnv: env.NODE_ENV,
+      metaAppId: env.META_APP_ID ?? null,
+      graphApiVersion: env.META_GRAPH_API_VERSION,
+      devTestOverrideConfigured: Boolean(env.META_TEST_ACCESS_TOKEN),
+      configuredTestWabaId: env.META_TEST_WABA_ID ?? null,
+    },
+    'API Meta configuration loaded',
+  );
 
   const db = getSharedDatabaseService({ databaseUrl: env.APP_DATABASE_URL, logger });
   const authAuditDb = createDatabaseService({

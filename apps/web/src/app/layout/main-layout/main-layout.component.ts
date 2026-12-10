@@ -12,7 +12,7 @@ import { SidebarComponent } from '../sidebar/sidebar.component';
       <app-header (toggleSidebar)="toggleMobileSidebar()" />
       <div class="d-flex flex-grow-1">
         <app-sidebar [mobileOpen]="mobileSidebarOpen()" />
-        <main class="flex-grow-1 p-4">
+        <main class="flex-grow-1 p-4" style="min-width: 0">
           <router-outlet />
         </main>
       </div>

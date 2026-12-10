@@ -19,11 +19,13 @@ import { PlatformAdminRepository } from './platform-admin.repository.js';
 import { PlatformAdminService } from './platform-admin.service.js';
 import { PlatformAdminController } from './platform-admin.controller.js';
 import {
+  addTenantOwnerSchema,
   listMembershipsQuerySchema,
   listTenantsQuerySchema,
   membershipIdParamSchema,
   removeMembershipSchema,
   tenantIdParamSchema,
+  transferOwnershipSchema,
   updateMembershipStatusSchema,
   updateTenantStatusSchema,
 } from './platform-admin.schema.js';
@@ -76,6 +78,27 @@ export function createPlatformAdminRouter(
     validateParams(membershipIdParamSchema),
     validateBody(removeMembershipSchema),
     controller.removeMembership,
+  );
+  router.post(
+    '/tenants/:tenantId/owners',
+    requireCsrf,
+    validateParams(tenantIdParamSchema),
+    validateBody(addTenantOwnerSchema),
+    controller.addTenantOwner,
+  );
+  router.post(
+    '/tenants/:tenantId/owners/transfer',
+    requireCsrf,
+    validateParams(tenantIdParamSchema),
+    validateBody(transferOwnershipSchema),
+    controller.transferOwnership,
+  );
+  router.delete(
+    '/tenants/:tenantId/owners/:membershipId',
+    requireCsrf,
+    validateParams(membershipIdParamSchema),
+    validateBody(removeMembershipSchema),
+    controller.removeTenantOwner,
   );
   router.post('/webhooks/recover', requireCsrf, async (req, res) => {
     if (!ingestDb || !metaWebhookDispatcher) {

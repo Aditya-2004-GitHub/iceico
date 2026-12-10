@@ -1,14 +1,36 @@
 import { z } from 'zod';
-import type {
-  DatabaseService,
-  MembershipStatus,
-  Prisma,
-  TenantStatus,
+import {
+  AuthTokenType,
+  type DatabaseService,
+  type MembershipStatus,
+  type Prisma,
+  type TenantStatus,
+  type UserStatus,
+  type WabaStatus,
 } from '@whatsapp-saas/database';
 import { ConflictError, ForbiddenError, NotFoundError } from '../../common/errors/app-error.js';
-import type { ListMembershipsQueryDto, ListTenantsQueryDto } from './platform-admin.schema.js';
+import {
+  generateOpaqueToken,
+  hashPassword,
+  hashToken,
+  normalizeEmail,
+} from '../auth/auth.crypto.js';
+import type {
+  AddTenantOwnerDto,
+  ListMembershipsQueryDto,
+  ListTenantsQueryDto,
+  TransferOwnershipDto,
+} from './platform-admin.schema.js';
 
 const uuidRegexSchema = z.string().uuid();
+
+export interface TenantMemberPreviewDto {
+  id: string;
+  name: string;
+  email: string;
+  roleName: string;
+  status: MembershipStatus;
+}
 
 export interface PlatformAdminOverviewDto {
   metrics: {
@@ -24,6 +46,7 @@ export interface PlatformAdminOverviewDto {
     status: TenantStatus;
     timezone: string;
     plan: { id: string; code: string; name: string } | null;
+    members: TenantMemberPreviewDto[];
     createdAt: string;
     updatedAt: string;
   }>;
@@ -37,6 +60,7 @@ export interface PlatformTenantSummaryDto {
   timezone: string;
   plan: { id: string; code: string; name: string } | null;
   membershipCount: number;
+  members: TenantMemberPreviewDto[];
   createdAt: string;
   updatedAt: string;
 }
@@ -51,8 +75,29 @@ export interface PaginatedResult<T> {
   };
 }
 
+export interface TenantOwnerSummaryDto {
+  membershipId: string;
+  userId: string;
+  name: string;
+  email: string;
+  accountStatus: UserStatus;
+  membershipStatus: MembershipStatus;
+  userCreatedAt: string;
+  membershipCreatedAt: string;
+}
+
+export interface WhatsappConnectionSummaryDto {
+  status: WabaStatus;
+  displayName: string;
+  metaWabaId: string;
+  phoneNumbersCount: number;
+  primaryPhoneNumber: string | null;
+}
+
 export interface PlatformTenantDetailDto extends PlatformTenantSummaryDto {
   deletedAt: string | null;
+  owners: TenantOwnerSummaryDto[];
+  whatsappConnection: WhatsappConnectionSummaryDto | null;
   membershipStats: {
     total: number;
     active: number;
@@ -97,6 +142,38 @@ export interface PlatformTenantMembershipDto {
     name: string;
     isSystem: boolean;
   };
+}
+
+const tenantMemberPreviewSelect = {
+  take: 5,
+  orderBy: [{ createdAt: 'asc' as const }],
+  select: {
+    status: true,
+    role: { select: { name: true } },
+    user: { select: { id: true, name: true, email: true } },
+  },
+};
+
+function mapTenantMembers(
+  memberships: Array<{
+    status: MembershipStatus;
+    role: { name: string };
+    user: { id: string; name: string; email: string };
+  }>,
+): TenantMemberPreviewDto[] {
+  return [...memberships]
+    .sort((a, b) => {
+      const aOwner = a.role.name === 'Tenant Owner' ? 0 : 1;
+      const bOwner = b.role.name === 'Tenant Owner' ? 0 : 1;
+      return aOwner - bOwner;
+    })
+    .map((m) => ({
+      id: m.user.id,
+      name: m.user.name,
+      email: m.user.email,
+      roleName: m.role.name,
+      status: m.status,
+    }));
 }
 
 export class PlatformAdminRepository {
@@ -160,6 +237,7 @@ export class PlatformAdminRepository {
             plan: {
               select: { id: true, code: true, name: true },
             },
+            memberships: tenantMemberPreviewSelect,
           },
         }),
       ]);
@@ -178,6 +256,7 @@ export class PlatformAdminRepository {
         status: tenant.status,
         timezone: tenant.timezone,
         plan: tenant.plan,
+        members: mapTenantMembers(tenant.memberships),
         createdAt: tenant.createdAt.toISOString(),
         updatedAt: tenant.updatedAt.toISOString(),
       })),
@@ -196,16 +275,30 @@ export class PlatformAdminRepository {
 
     if (query.search && query.search.length > 0) {
       const search = query.search;
+      const memberSearchFilter: Prisma.TenantWhereInput = {
+        memberships: {
+          some: {
+            user: {
+              OR: [
+                { email: { contains: search, mode: 'insensitive' } },
+                { name: { contains: search, mode: 'insensitive' } },
+              ],
+            },
+          },
+        },
+      };
       if (uuidRegexSchema.safeParse(search).success) {
         where.OR = [
           { id: search },
           { name: { contains: search, mode: 'insensitive' } },
           { slug: { contains: search, mode: 'insensitive' } },
+          memberSearchFilter,
         ];
       } else {
         where.OR = [
           { name: { contains: search, mode: 'insensitive' } },
           { slug: { contains: search, mode: 'insensitive' } },
+          memberSearchFilter,
         ];
       }
     }
@@ -234,6 +327,7 @@ export class PlatformAdminRepository {
           plan: {
             select: { id: true, code: true, name: true },
           },
+          memberships: tenantMemberPreviewSelect,
           _count: {
             select: { memberships: true },
           },
@@ -250,6 +344,7 @@ export class PlatformAdminRepository {
         timezone: tenant.timezone,
         plan: tenant.plan,
         membershipCount: tenant._count.memberships,
+        members: mapTenantMembers(tenant.memberships),
         createdAt: tenant.createdAt.toISOString(),
         updatedAt: tenant.updatedAt.toISOString(),
       })),
@@ -264,30 +359,50 @@ export class PlatformAdminRepository {
 
   async getTenantDetails(tenantId: string): Promise<PlatformTenantDetailDto> {
     const client = this.platformAdminDb.client;
-    const [tenant, activeCount, suspendedCount, invitedCount] = await Promise.all([
-      client.tenant.findUnique({
-        where: { id: tenantId },
-        select: {
-          id: true,
-          name: true,
-          slug: true,
-          status: true,
-          timezone: true,
-          createdAt: true,
-          updatedAt: true,
-          deletedAt: true,
-          plan: {
-            select: { id: true, code: true, name: true },
+    const [tenant, activeCount, suspendedCount, invitedCount, ownerMemberships] = await Promise.all(
+      [
+        client.tenant.findUnique({
+          where: { id: tenantId },
+          select: {
+            id: true,
+            name: true,
+            slug: true,
+            status: true,
+            timezone: true,
+            createdAt: true,
+            updatedAt: true,
+            deletedAt: true,
+            plan: {
+              select: { id: true, code: true, name: true },
+            },
+            memberships: tenantMemberPreviewSelect,
+            _count: {
+              select: { memberships: true },
+            },
           },
-          _count: {
-            select: { memberships: true },
+        }),
+        client.tenantMembership.count({ where: { tenantId, status: 'ACTIVE' } }),
+        client.tenantMembership.count({ where: { tenantId, status: 'SUSPENDED' } }),
+        client.tenantMembership.count({ where: { tenantId, status: 'INVITED' } }),
+        client.tenantMembership.findMany({
+          where: { tenantId, role: { name: 'Tenant Owner' } },
+          orderBy: [{ createdAt: 'asc' }],
+          select: {
+            id: true,
+            status: true,
+            createdAt: true,
+            user: {
+              select: {
+                id: true,
+                name: true,
+                email: true,
+                status: true,
+              },
+            },
           },
-        },
-      }),
-      client.tenantMembership.count({ where: { tenantId, status: 'ACTIVE' } }),
-      client.tenantMembership.count({ where: { tenantId, status: 'SUSPENDED' } }),
-      client.tenantMembership.count({ where: { tenantId, status: 'INVITED' } }),
-    ]);
+        }),
+      ],
+    );
 
     if (!tenant) {
       throw new NotFoundError('Tenant not found');
@@ -298,40 +413,78 @@ export class PlatformAdminRepository {
     const { subscription, usageRecords } = await this.platformAdminDb.withTenantContext(
       tenantId,
       async (tx) => {
-        const [sub, usage] = await Promise.all([
-          tx.subscription.findFirst({
-            where: { tenantId },
-            orderBy: [{ createdAt: 'desc' }],
-            select: {
-              id: true,
-              status: true,
-              provider: true,
-              periodStart: true,
-              periodEnd: true,
-              plan: {
-                select: {
-                  code: true,
-                  name: true,
-                  priceCents: true,
-                  currency: true,
-                },
+        const sub = await tx.subscription.findFirst({
+          where: { tenantId },
+          orderBy: [{ createdAt: 'desc' }],
+          select: {
+            id: true,
+            status: true,
+            provider: true,
+            periodStart: true,
+            periodEnd: true,
+            plan: {
+              select: {
+                code: true,
+                name: true,
+                priceCents: true,
+                currency: true,
               },
             },
-          }),
-          tx.usageRecord.findMany({
-            where: { tenantId },
-            orderBy: [{ periodStart: 'desc' }, { id: 'asc' }],
-            take: 5,
-            select: {
-              metric: true,
-              quantity: true,
-              periodStart: true,
-            },
-          }),
-        ]);
+          },
+        });
+        const usage = await tx.usageRecord.findMany({
+          where: { tenantId },
+          orderBy: [{ periodStart: 'desc' }, { id: 'asc' }],
+          take: 5,
+          select: {
+            metric: true,
+            quantity: true,
+            periodStart: true,
+          },
+        });
         return { subscription: sub, usageRecords: usage };
       },
     );
+
+    let whatsappAccount: {
+      status: WabaStatus;
+      displayName: string;
+      metaWabaId: string;
+      phoneNumbers: Array<{ displayPhoneNumber: string }>;
+    } | null;
+    try {
+      whatsappAccount = await this.platformAdminDb.withTenantContext(tenantId, async (tx) =>
+        tx.whatsappBusinessAccount.findFirst({
+          where: { tenantId },
+          orderBy: [{ createdAt: 'desc' }],
+          select: {
+            status: true,
+            displayName: true,
+            metaWabaId: true,
+            phoneNumbers: {
+              orderBy: [{ createdAt: 'asc' }],
+              select: { displayPhoneNumber: true },
+            },
+          },
+        }),
+      );
+    } catch {
+      // platform_admin_user has least-privilege PostgreSQL grants and may not have SELECT on whatsapp_business_accounts.
+      whatsappAccount = null;
+    }
+
+    const owners: TenantOwnerSummaryDto[] = [...ownerMemberships]
+      .sort((a, b) => (a.status === 'ACTIVE' ? 0 : 1) - (b.status === 'ACTIVE' ? 0 : 1))
+      .map((m) => ({
+        membershipId: m.id,
+        userId: m.user.id,
+        name: m.user.name,
+        email: m.user.email,
+        accountStatus: m.user.status,
+        membershipStatus: m.status,
+        userCreatedAt: m.createdAt.toISOString(),
+        membershipCreatedAt: m.createdAt.toISOString(),
+      }));
 
     return {
       id: tenant.id,
@@ -341,6 +494,17 @@ export class PlatformAdminRepository {
       timezone: tenant.timezone,
       plan: tenant.plan,
       membershipCount: tenant._count.memberships,
+      members: mapTenantMembers(tenant.memberships),
+      owners,
+      whatsappConnection: whatsappAccount
+        ? {
+            status: whatsappAccount.status,
+            displayName: whatsappAccount.displayName,
+            metaWabaId: whatsappAccount.metaWabaId,
+            phoneNumbersCount: whatsappAccount.phoneNumbers.length,
+            primaryPhoneNumber: whatsappAccount.phoneNumbers[0]?.displayPhoneNumber ?? null,
+          }
+        : null,
       createdAt: tenant.createdAt.toISOString(),
       updatedAt: tenant.updatedAt.toISOString(),
       deletedAt: tenant.deletedAt ? tenant.deletedAt.toISOString() : null,
@@ -433,6 +597,7 @@ export class PlatformAdminRepository {
           plan: {
             select: { id: true, code: true, name: true },
           },
+          memberships: tenantMemberPreviewSelect,
           _count: {
             select: { memberships: true },
           },
@@ -466,6 +631,7 @@ export class PlatformAdminRepository {
         timezone: refreshed.timezone,
         plan: refreshed.plan,
         membershipCount: refreshed._count.memberships,
+        members: mapTenantMembers(refreshed.memberships),
         createdAt: refreshed.createdAt.toISOString(),
         updatedAt: refreshed.updatedAt.toISOString(),
       };
@@ -752,6 +918,409 @@ export class PlatformAdminRepository {
           metadataJson: {
             targetUserId: existing.userId,
             roleName: existing.role.name,
+            previousStatus: existing.status,
+            reason,
+          },
+        },
+      });
+
+      return {
+        removed: true,
+        membershipId,
+        tenantId,
+      };
+    });
+  }
+
+  private async resolveTenantRole(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    roleName: 'Tenant Owner' | 'Agent',
+  ): Promise<{ id: string; name: string }> {
+    const tenantRole = await tx.role.findFirst({
+      where: { tenantId, name: roleName },
+      select: { id: true, name: true },
+    });
+    if (tenantRole) {
+      return tenantRole;
+    }
+    const systemRole = await tx.role.findFirst({
+      where: { tenantId: null, name: roleName },
+      select: { id: true, name: true },
+    });
+    if (!systemRole) {
+      throw new NotFoundError(`System role "${roleName}" is not configured`);
+    }
+    return systemRole;
+  }
+
+  async addTenantOwner(
+    tenantId: string,
+    actorUserId: string,
+    dto: AddTenantOwnerDto,
+    ip?: string,
+  ): Promise<{
+    owner: TenantOwnerSummaryDto;
+    existingUserReused: boolean;
+    passwordSetupRequired: boolean;
+  }> {
+    const email = normalizeEmail(dto.email);
+    return this.platformAdminDb.client.$transaction(async (tx) => {
+      await this.lockTenantForUpdate(tx, tenantId);
+
+      const tenant = await tx.tenant.findUnique({
+        where: { id: tenantId },
+        select: { id: true, status: true },
+      });
+      if (!tenant) {
+        throw new NotFoundError('Tenant not found');
+      }
+      if (tenant.status === 'DELETED') {
+        throw new ConflictError(
+          'Cannot add an owner to a deleted business workspace',
+          'INVALID_TENANT_TRANSITION',
+        );
+      }
+
+      const ownerRole = await this.resolveTenantRole(tx, tenantId, 'Tenant Owner');
+      let user = await tx.user.findUnique({
+        where: { email },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          status: true,
+        },
+      });
+
+      let existingUserReused = false;
+      let passwordSetupRequired = false;
+
+      if (user) {
+        if (user.status === 'DELETED') {
+          throw new ConflictError(
+            'Cannot assign a deleted user account as business owner',
+            'USER_DELETED',
+          );
+        }
+        existingUserReused = true;
+      } else {
+        // Generate an unguessable password hash and issue a password-setup token; never store or return plain-text passwords.
+        const randomPasswordHash = await hashPassword(generateOpaqueToken(32));
+        user = await tx.user.create({
+          data: {
+            email,
+            name: dto.name.trim(),
+            passwordHash: randomPasswordHash,
+            status: dto.accountStatus,
+            emailVerifiedAt: dto.accountStatus === 'ACTIVE' ? new Date() : null,
+          },
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            status: true,
+          },
+        });
+
+        await tx.authToken.create({
+          data: {
+            userId: user.id,
+            type: AuthTokenType.PASSWORD_RESET,
+            tokenHash: hashToken(generateOpaqueToken(32)),
+            expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+          },
+        });
+        passwordSetupRequired = true;
+      }
+
+      const existingMembership = await tx.tenantMembership.findUnique({
+        where: { tenantId_userId: { tenantId, userId: user.id } },
+        select: {
+          id: true,
+          status: true,
+          role: { select: { name: true } },
+        },
+      });
+
+      if (
+        existingMembership &&
+        existingMembership.role.name === 'Tenant Owner' &&
+        existingMembership.status === 'ACTIVE'
+      ) {
+        throw new ConflictError(
+          'This user is already an active owner of this business workspace',
+          'ALREADY_TENANT_OWNER',
+        );
+      }
+
+      const membership = existingMembership
+        ? await tx.tenantMembership.update({
+            where: { id: existingMembership.id },
+            data: {
+              roleId: ownerRole.id,
+              status: 'ACTIVE',
+            },
+            select: { id: true, status: true, createdAt: true },
+          })
+        : await tx.tenantMembership.create({
+            data: {
+              tenantId,
+              userId: user.id,
+              roleId: ownerRole.id,
+              status: 'ACTIVE',
+            },
+            select: { id: true, status: true, createdAt: true },
+          });
+
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          actorUserId,
+          action: 'platform_admin.owner.created',
+          resourceType: 'tenant_membership',
+          resourceId: membership.id,
+          ip: ip ?? null,
+          metadataJson: {
+            newOwnerUserId: user.id,
+            newOwnerEmail: user.email,
+            newOwnerName: user.name,
+            existingUserReused,
+            passwordSetupRequired,
+            accountStatus: user.status,
+            mobileNumberProvided: Boolean(dto.mobileNumber?.trim()),
+            reason: dto.reason,
+          },
+        },
+      });
+
+      return {
+        owner: {
+          membershipId: membership.id,
+          userId: user.id,
+          name: user.name,
+          email: user.email,
+          accountStatus: user.status,
+          membershipStatus: membership.status,
+          userCreatedAt: membership.createdAt.toISOString(),
+          membershipCreatedAt: membership.createdAt.toISOString(),
+        },
+        existingUserReused,
+        passwordSetupRequired,
+      };
+    });
+  }
+
+  async transferOwnership(
+    tenantId: string,
+    actorUserId: string,
+    dto: TransferOwnershipDto,
+    ip?: string,
+  ): Promise<{
+    previousOwnerUserId: string;
+    newOwner: TenantOwnerSummaryDto;
+    previousOwnerAction: 'DEMOTE_TO_AGENT' | 'REMOVE';
+  }> {
+    const targetEmail = normalizeEmail(dto.toUserEmail);
+    return this.platformAdminDb.client.$transaction(async (tx) => {
+      await this.lockTenantForUpdate(tx, tenantId);
+
+      const fromMembership = await tx.tenantMembership.findFirst({
+        where: { id: dto.fromMembershipId, tenantId },
+        select: {
+          id: true,
+          userId: true,
+          role: { select: { name: true } },
+          user: { select: { email: true, name: true } },
+        },
+      });
+
+      if (!fromMembership || fromMembership.role.name !== 'Tenant Owner') {
+        throw new NotFoundError('Current owner membership not found for this business workspace');
+      }
+
+      const targetUser = await tx.user.findUnique({
+        where: { email: targetEmail },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          status: true,
+        },
+      });
+
+      if (!targetUser || targetUser.status === 'DELETED') {
+        throw new NotFoundError('Target user account not found');
+      }
+
+      if (targetUser.status === 'SUSPENDED') {
+        throw new ConflictError(
+          'Cannot transfer ownership to a suspended user account',
+          'TARGET_USER_SUSPENDED',
+        );
+      }
+
+      if (targetUser.id === fromMembership.userId) {
+        throw new ConflictError(
+          'New owner must be a different user from the current owner',
+          'SAME_OWNER_TRANSFER',
+        );
+      }
+
+      const ownerRole = await this.resolveTenantRole(tx, tenantId, 'Tenant Owner');
+      const existingTargetMembership = await tx.tenantMembership.findUnique({
+        where: { tenantId_userId: { tenantId, userId: targetUser.id } },
+        select: { id: true },
+      });
+
+      const newOwnerMembership = existingTargetMembership
+        ? await tx.tenantMembership.update({
+            where: { id: existingTargetMembership.id },
+            data: { roleId: ownerRole.id, status: 'ACTIVE' },
+            select: { id: true, status: true, createdAt: true },
+          })
+        : await tx.tenantMembership.create({
+            data: {
+              tenantId,
+              userId: targetUser.id,
+              roleId: ownerRole.id,
+              status: 'ACTIVE',
+            },
+            select: { id: true, status: true, createdAt: true },
+          });
+
+      if (dto.previousOwnerAction === 'REMOVE') {
+        await tx.tenantMembership.deleteMany({
+          where: { id: fromMembership.id, tenantId },
+        });
+      } else {
+        const agentRole = await this.resolveTenantRole(tx, tenantId, 'Agent');
+        await tx.tenantMembership.update({
+          where: { id: fromMembership.id },
+          data: { roleId: agentRole.id },
+        });
+      }
+
+      // Revoke active sessions scoped to this workspace so old owner permissions cannot persist.
+      await tx.session.updateMany({
+        where: {
+          userId: fromMembership.userId,
+          activeTenantId: tenantId,
+          revokedAt: null,
+        },
+        data: { revokedAt: new Date() },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          actorUserId,
+          action: 'platform_admin.owner.transferred',
+          resourceType: 'tenant',
+          resourceId: tenantId,
+          ip: ip ?? null,
+          metadataJson: {
+            previousOwnerUserId: fromMembership.userId,
+            previousOwnerEmail: fromMembership.user.email,
+            newOwnerUserId: targetUser.id,
+            newOwnerEmail: targetUser.email,
+            previousOwnerAction: dto.previousOwnerAction,
+            reason: dto.reason,
+          },
+        },
+      });
+
+      return {
+        previousOwnerUserId: fromMembership.userId,
+        previousOwnerAction: dto.previousOwnerAction,
+        newOwner: {
+          membershipId: newOwnerMembership.id,
+          userId: targetUser.id,
+          name: targetUser.name,
+          email: targetUser.email,
+          accountStatus: targetUser.status,
+          membershipStatus: newOwnerMembership.status,
+          userCreatedAt: newOwnerMembership.createdAt.toISOString(),
+          membershipCreatedAt: newOwnerMembership.createdAt.toISOString(),
+        },
+      };
+    });
+  }
+
+  async removeTenantOwner(
+    tenantId: string,
+    membershipId: string,
+    actorUserId: string,
+    reason: string,
+    ip?: string,
+  ): Promise<{ removed: true; membershipId: string; tenantId: string }> {
+    return this.platformAdminDb.client.$transaction(async (tx) => {
+      await this.lockTenantForUpdate(tx, tenantId);
+
+      const existing = await tx.tenantMembership.findFirst({
+        where: { id: membershipId, tenantId },
+        select: {
+          id: true,
+          tenantId: true,
+          userId: true,
+          status: true,
+          role: { select: { id: true, name: true } },
+          user: { select: { email: true } },
+        },
+      });
+
+      if (!existing || existing.role.name !== 'Tenant Owner') {
+        throw new NotFoundError('Owner membership not found for this business workspace');
+      }
+
+      if (existing.userId === actorUserId) {
+        throw new ForbiddenError(
+          'Platform administrators cannot remove their own owner membership',
+          'SELF_PRIVILEGE_MODIFICATION_FORBIDDEN',
+        );
+      }
+
+      await this.assertNotFinalActiveOwner(
+        tx,
+        tenantId,
+        membershipId,
+        existing.role.name,
+        existing.status,
+        'remove',
+      );
+
+      const deleted = await tx.tenantMembership.deleteMany({
+        where: { id: membershipId, tenantId },
+      });
+
+      if (deleted.count !== 1) {
+        throw new ConflictError(
+          'Owner membership changed concurrently; please retry',
+          'CONCURRENT_TRANSITION',
+        );
+      }
+
+      // Revoke active sessions for this workspace while preserving the user account and other workspace memberships.
+      await tx.session.updateMany({
+        where: {
+          userId: existing.userId,
+          activeTenantId: tenantId,
+          revokedAt: null,
+        },
+        data: { revokedAt: new Date() },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          tenantId,
+          actorUserId,
+          action: 'platform_admin.owner.removed',
+          resourceType: 'tenant_membership',
+          resourceId: membershipId,
+          ip: ip ?? null,
+          metadataJson: {
+            previousOwnerUserId: existing.userId,
+            previousOwnerEmail: existing.user.email,
             previousStatus: existing.status,
             reason,
           },

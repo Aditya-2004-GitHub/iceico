@@ -46,6 +46,7 @@ export interface TenantRateLimiter {
 
 export interface OutboundWorkerConfig {
   nodeEnv: string;
+  metaAppId?: string;
   encryptionSecret: string;
   previousEncryptionSecret?: string;
   testAccessToken?: string;
@@ -82,7 +83,8 @@ export async function processOutboundMessageJob(
 ): Promise<{ outcome: OutboundProcessOutcome }> {
   const maxAttempts = config.maxAttempts ?? 5;
 
-  const claimed = await runWithWorkerTenantContext(db, jobData.tenantId, async (tx) => {
+  const claimResult = await runWithWorkerTenantContext(db, jobData.tenantId, async (tx) => {
+    const processingAt = new Date();
     const updated = await tx.message.updateMany({
       where: {
         id: jobData.messageId,
@@ -93,7 +95,7 @@ export async function processOutboundMessageJob(
       data: {
         status: MessageStatus.PROCESSING,
         attemptCount: { increment: 1 },
-        processingStartedAt: new Date(),
+        processingStartedAt: processingAt,
       },
     });
 
@@ -101,7 +103,7 @@ export async function processOutboundMessageJob(
       return null;
     }
 
-    return tx.message.findUniqueOrThrow({
+    const message = await tx.message.findUniqueOrThrow({
       where: { id: jobData.messageId },
       include: {
         contact: {
@@ -125,14 +127,40 @@ export async function processOutboundMessageJob(
         waba: { select: { id: true, metaWabaId: true, credentialRef: true, status: true } },
       },
     });
+
+    const processingOutbox: WorkerOutboxRecord[] = [];
+    if (realtimePublisher && tx.outboxEvent) {
+      processingOutbox.push(
+        await tx.outboxEvent.create({
+          data: buildWorkerOutboxCreateInput(
+            jobData.tenantId,
+            'message.status.updated',
+            message.id,
+            {
+              conversationId: message.conversationId,
+              messageId: message.id,
+              status: MessageStatus.PROCESSING,
+              updatedAt: processingAt.toISOString(),
+            },
+          ),
+        }),
+      );
+    }
+
+    return { message, processingOutbox };
   });
 
+  const claimed = claimResult?.message ?? null;
   if (!claimed) {
     logger.info(
       { messageId: jobData.messageId, tenantId: jobData.tenantId },
       'Skipping duplicate or already-handled outbound message job',
     );
     return { outcome: 'skipped_idempotent' };
+  }
+
+  if (realtimePublisher && claimResult && claimResult.processingOutbox.length > 0) {
+    await realtimePublisher.publishOutboxEvents(jobData.tenantId, claimResult.processingOutbox);
   }
 
   // 1. Re-check consent immediately before dispatch
@@ -194,6 +222,7 @@ export async function processOutboundMessageJob(
               conversationId: updated.conversationId,
               messageId: updated.id,
               status: updated.status,
+              updatedAt: new Date().toISOString(),
               cancelledAt: updated.cancelledAt?.toISOString() ?? null,
               failureCode: updated.failureCode,
               failureMessage: updated.failureMessage,
@@ -278,6 +307,7 @@ export async function processOutboundMessageJob(
               conversationId: updated.conversationId,
               messageId: updated.id,
               status: updated.status,
+              updatedAt: new Date().toISOString(),
               cancelledAt: updated.cancelledAt?.toISOString() ?? null,
               failureCode: updated.failureCode,
               failureMessage: updated.failureMessage,
@@ -331,23 +361,41 @@ export async function processOutboundMessageJob(
       claimed.id,
       'MISSING_SENDER_ASSET',
       'Missing connected phone number or WABA',
+      realtimePublisher,
     );
     throw new UnrecoverableError('Missing connected phone number or WABA');
   }
 
-  let accessToken = decryptWorkerMetaCredential(
-    claimed.waba.credentialRef,
-    config.encryptionSecret,
-    config.previousEncryptionSecret,
+  const isDevOrTest = config.nodeEnv === 'development' || config.nodeEnv === 'test';
+  const hasTestToken = Boolean(config.testAccessToken);
+  const wabaIdsMatch = Boolean(config.testWabaId && config.testWabaId === claimed.waba.metaWabaId);
+  const devTestOverride =
+    isDevOrTest && hasTestToken && wabaIdsMatch ? config.testAccessToken : null;
+  const credentialSource = devTestOverride ? 'dev_test_env_override' : 'db_encrypted_credential';
+
+  logger.info(
+    {
+      messageId: claimed.id,
+      tenantId: jobData.tenantId,
+      nodeEnv: config.nodeEnv,
+      metaAppId: config.metaAppId ?? null,
+      overrideEnabled: isDevOrTest && hasTestToken,
+      configuredTestWabaId: config.testWabaId ?? null,
+      wabaIdsMatch,
+      credentialSource,
+      metaWabaId: claimed.waba.metaWabaId,
+      metaPhoneNumberId: claimed.phoneNumber.metaPhoneNumberId,
+    },
+    'Resolved Meta credential source for outbound dispatch',
   );
-  if (
-    !accessToken &&
-    (config.nodeEnv === 'development' || config.nodeEnv === 'test') &&
-    config.testAccessToken &&
-    config.testWabaId === claimed.waba.metaWabaId
-  ) {
-    accessToken = config.testAccessToken;
-  }
+
+  const accessToken =
+    devTestOverride ??
+    decryptWorkerMetaCredential(
+      claimed.waba.credentialRef,
+      config.encryptionSecret,
+      config.previousEncryptionSecret,
+    );
 
   if (!accessToken) {
     await markPermanentFailure(
@@ -356,6 +404,7 @@ export async function processOutboundMessageJob(
       claimed.id,
       'META_CREDENTIAL_UNAVAILABLE',
       'WABA credential is missing or invalid',
+      realtimePublisher,
     );
     throw new UnrecoverableError('WABA credential unavailable');
   }
@@ -407,7 +456,14 @@ export async function processOutboundMessageJob(
           failureCode: null,
           failureMessage: null,
         },
-        select: { id: true, conversationId: true, status: true, sentAt: true, metaMessageId: true },
+        select: {
+          id: true,
+          conversationId: true,
+          status: true,
+          sentAt: true,
+          updatedAt: true,
+          metaMessageId: true,
+        },
       });
       await tx.messageEvent.create({
         data: {
@@ -440,6 +496,7 @@ export async function processOutboundMessageJob(
               conversationId: updated.conversationId,
               messageId: updated.id,
               status: updated.status,
+              updatedAt: (updated.updatedAt ?? updated.sentAt ?? new Date()).toISOString(),
               sentAt: updated.sentAt?.toISOString() ?? null,
               metaMessageId: updated.metaMessageId,
             },
@@ -599,6 +656,7 @@ async function markAmbiguousOutcome(
             conversationId: updated.conversationId,
             messageId: updated.id,
             status: updated.status,
+            updatedAt: new Date().toISOString(),
             failureCode: updated.failureCode,
             failureMessage: updated.failureMessage,
           }),
@@ -661,6 +719,7 @@ async function markPermanentFailure(
             conversationId: updated.conversationId,
             messageId: updated.id,
             status: updated.status,
+            updatedAt: (updated.failedAt ?? new Date()).toISOString(),
             failedAt: updated.failedAt?.toISOString() ?? null,
             failureCode: updated.failureCode,
             failureMessage: updated.failureMessage,

@@ -259,7 +259,7 @@ describe('Phase 10.3 Campaign Creation & Template Configuration UI', () => {
     // 2. Step 1 -> Step 2 Template selection & preview
     fixture.componentInstance.name = 'Spring Launch';
     fixture.componentInstance.goToStep(2);
-    fixture.componentInstance.selectedTemplateId = 'tpl-1';
+    fixture.componentInstance.selectedTemplateId.set('tpl-1');
     fixture.detectChanges();
     const step2Text = (fixture.nativeElement as HTMLElement).textContent ?? '';
     expect(step2Text).toContain('Winter Sale');

@@ -176,11 +176,31 @@ export class MetaGraphClient {
       params.set('redirect_uri', redirectUri);
     }
 
-    const raw = await this.requestJson<{
+    let raw: {
       access_token?: string;
       token_type?: string;
       expires_in?: number;
-    }>(`${this.baseUrl}/oauth/access_token?${params.toString()}`, { method: 'GET' });
+    };
+    try {
+      raw = await this.requestJson<{
+        access_token?: string;
+        token_type?: string;
+        expires_in?: number;
+      }>(`${this.baseUrl}/oauth/access_token?${params.toString()}`, { method: 'GET' });
+    } catch (error) {
+      if (
+        error instanceof AppError &&
+        error.code === 'META_API_ERROR' &&
+        /expired|has been used|invalid verification code/i.test(error.message)
+      ) {
+        throw new AppError(
+          400,
+          'META_OAUTH_CODE_EXPIRED',
+          'Your Meta authorization code has expired or was already used. Please click Connect WhatsApp Account to restart signup.',
+        );
+      }
+      throw error;
+    }
 
     if (!raw.access_token) {
       throw new AppError(

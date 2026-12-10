@@ -1,6 +1,16 @@
 import { CommonModule } from '@angular/common';
 import { HttpErrorResponse } from '@angular/common/http';
-import { Component, computed, inject, OnDestroy, OnInit, signal } from '@angular/core';
+import {
+  Component,
+  computed,
+  type ElementRef,
+  HostListener,
+  inject,
+  OnDestroy,
+  OnInit,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { Subscription } from 'rxjs';
@@ -13,8 +23,81 @@ import type {
   RealtimeEventEnvelope,
 } from '@whatsapp-saas/shared-types';
 import { AuthService } from '../../core/services/auth.service';
+import {
+  buildTemplateSendComponents,
+  extractTemplateParameterSlots,
+} from '../../shared/utils/template-params.util';
 import { InboxRealtimeService } from './inbox-realtime.service';
 import { InboxService } from './inbox.service';
+
+const MESSAGE_STATUS_RANK: Record<string, number> = {
+  QUEUED: 0,
+  PROCESSING: 1,
+  UNKNOWN: 2,
+  SENT: 3,
+  DELIVERED: 4,
+  READ: 5,
+  FAILED: 3,
+  CANCELLED: 3,
+};
+
+export function canAdvanceMessageStatus(currentStatus: string, nextStatus: string): boolean {
+  if (currentStatus === nextStatus) {
+    return false;
+  }
+  if (currentStatus === 'UNKNOWN') {
+    return (
+      nextStatus === 'SENT' ||
+      nextStatus === 'DELIVERED' ||
+      nextStatus === 'READ' ||
+      nextStatus === 'FAILED' ||
+      nextStatus === 'CANCELLED'
+    );
+  }
+  if (nextStatus === 'FAILED') {
+    const currentRank = MESSAGE_STATUS_RANK[currentStatus] ?? -1;
+    return currentRank < MESSAGE_STATUS_RANK['DELIVERED'] && currentStatus !== 'FAILED';
+  }
+  if (nextStatus === 'CANCELLED') {
+    return (
+      currentStatus === 'QUEUED' || currentStatus === 'PROCESSING' || currentStatus === 'UNKNOWN'
+    );
+  }
+  return (MESSAGE_STATUS_RANK[nextStatus] ?? -1) > (MESSAGE_STATUS_RANK[currentStatus] ?? -1);
+}
+
+interface MessageStatusUiMeta {
+  label: string;
+  iconClass: string;
+  textClass: string;
+}
+
+const MESSAGE_STATUS_UI: Record<string, MessageStatusUiMeta> = {
+  QUEUED: { label: 'Waiting to send', iconClass: 'fa-regular fa-clock', textClass: 'text-muted' },
+  PROCESSING: {
+    label: 'Sending',
+    iconClass: 'fa-solid fa-spinner fa-spin',
+    textClass: 'text-muted',
+  },
+  SENT: { label: 'Sent', iconClass: 'fa-solid fa-check', textClass: 'text-muted' },
+  DELIVERED: {
+    label: 'Delivered',
+    iconClass: 'fa-solid fa-check-double',
+    textClass: 'text-muted',
+  },
+  READ: { label: 'Read', iconClass: 'fa-solid fa-check-double', textClass: 'text-primary' },
+  FAILED: {
+    label: 'Failed',
+    iconClass: 'fa-solid fa-circle-exclamation',
+    textClass: 'text-danger',
+  },
+  UNKNOWN: {
+    label: 'Status not confirmed',
+    iconClass: 'fa-solid fa-circle-question',
+    textClass: 'text-warning',
+  },
+  CANCELLED: { label: 'Cancelled', iconClass: 'fa-solid fa-ban', textClass: 'text-muted' },
+};
 
 @Component({
   selector: 'app-inbox',
@@ -53,6 +136,12 @@ import { InboxService } from './inbox.service';
         </button>
       </div>
     </div>
+
+    @if (realtime.authError?.()) {
+      <div class="alert alert-warning py-2 small" role="alert">
+        <i class="fa-solid fa-lock me-1"></i>{{ realtime.authError?.() }}
+      </div>
+    }
 
     @if (errorMessage()) {
       <div class="alert alert-danger py-2 small d-flex justify-content-between align-items-center">
@@ -249,7 +338,7 @@ import { InboxService } from './inbox.service';
             </div>
           </div>
 
-          <div class="inbox-scroll inbox-thread-bg p-3">
+          <div #threadScroll class="inbox-scroll inbox-thread-bg p-3">
             @if (messagesHasMore()) {
               <div class="text-center mb-3">
                 <button
@@ -289,11 +378,45 @@ import { InboxService } from './inbox.service';
                       <div class="d-flex justify-content-end align-items-center gap-2 mt-1">
                         <small class="text-muted">{{ formatTime(msg.createdAt) }}</small>
                         @if (msg.direction === 'OUTBOUND') {
-                          <small class="fw-semibold" [class.text-danger]="msg.status === 'FAILED'">
-                            {{ msg.status }}
+                          @let statusUi = messageStatusUi(msg.status);
+                          <small
+                            class="fw-semibold d-inline-flex align-items-center gap-1"
+                            [class]="statusUi.textClass"
+                            [title]="statusTooltip(msg)"
+                          >
+                            <i [class]="statusUi.iconClass" aria-hidden="true"></i>
+                            <span>{{ statusUi.label }}</span>
                           </small>
                         }
                       </div>
+                      @if (
+                        msg.direction === 'OUTBOUND' &&
+                        (msg.status === 'FAILED' ||
+                          (msg.status === 'UNKNOWN' && msg.failureMessage))
+                      ) {
+                        <div
+                          class="small mt-1"
+                          [class.text-danger]="msg.status === 'FAILED'"
+                          [class.text-warning]="msg.status === 'UNKNOWN'"
+                          [title]="statusTooltip(msg)"
+                        >
+                          {{ friendlyFailureMessage(msg) }}
+                        </div>
+                      }
+                      @if (
+                        msg.direction === 'OUTBOUND' &&
+                        (msg.status === 'FAILED' ||
+                          (msg.status === 'UNKNOWN' && msg.failureMessage))
+                      ) {
+                        <div
+                          class="small mt-1"
+                          [class.text-danger]="msg.status === 'FAILED'"
+                          [class.text-warning]="msg.status === 'UNKNOWN'"
+                          [title]="statusTooltip(msg)"
+                        >
+                          {{ friendlyFailureMessage(msg) }}
+                        </div>
+                      }
                     </div>
                   </div>
                 }
@@ -357,7 +480,7 @@ import { InboxService } from './inbox.service';
                 <select
                   class="form-select form-select-sm flex-grow-1"
                   [ngModel]="selectedTemplateId()"
-                  (ngModelChange)="selectedTemplateId.set($event)"
+                  (ngModelChange)="onSelectTemplate($event)"
                 >
                   <option value="">Select approved template...</option>
                   @for (tpl of templates(); track tpl.id) {
@@ -367,12 +490,37 @@ import { InboxService } from './inbox.service';
                 <button
                   type="button"
                   class="btn btn-success btn-sm px-3"
-                  [disabled]="sending() || !selectedTemplateId()"
+                  [disabled]="sending() || !canSendSelectedTemplate()"
                   (click)="sendTemplateReply()"
                 >
                   <i class="fa-solid fa-paper-plane me-1"></i>Send Template
                 </button>
               </div>
+              @if (selectedTemplateDetails(); as tplDetails) {
+                @if (tplDetails.bodyText) {
+                  <div class="small text-muted bg-light border rounded p-2 mt-2">
+                    @if (tplDetails.headerText) {
+                      <div class="fw-semibold text-dark">{{ tplDetails.headerText }}</div>
+                    }
+                    <div>{{ tplDetails.bodyText }}</div>
+                  </div>
+                }
+                @if (tplDetails.slots.length > 0) {
+                  <div class="row g-2 mt-1">
+                    @for (slot of tplDetails.slots; track slot.key) {
+                      <div class="col-12 col-md-4">
+                        <input
+                          type="text"
+                          class="form-control form-control-sm"
+                          [placeholder]="slot.label + ' (required)'"
+                          [ngModel]="templateParamValues()[slot.key] ?? ''"
+                          (ngModelChange)="setTemplateParamValue(slot.key, $event)"
+                        />
+                      </div>
+                    }
+                  </div>
+                }
+              }
             }
           </div>
         } @else {
@@ -520,6 +668,7 @@ export class InboxComponent implements OnInit, OnDestroy {
 
   readonly loadingConversations = signal(false);
   readonly loadingMessages = signal(false);
+  private readonly threadScroll = viewChild<ElementRef<HTMLElement>>('threadScroll');
   readonly sending = signal(false);
   readonly updatingStatus = signal(false);
   readonly updatingAssignment = signal(false);
@@ -529,8 +678,38 @@ export class InboxComponent implements OnInit, OnDestroy {
   readonly composerMode = signal<'TEXT' | 'TEMPLATE'>('TEXT');
   readonly textBody = signal('');
   readonly selectedTemplateId = signal('');
+  readonly templateParamValues = signal<Record<string, string>>({});
+
+  readonly selectedTemplateDetails = computed(() => {
+    const id = this.selectedTemplateId();
+    if (!id) return null;
+    const tpl = this.templates().find((t) => t.id === id);
+    return tpl ? extractTemplateParameterSlots(tpl) : null;
+  });
+
+  readonly canSendSelectedTemplate = computed(() => {
+    const id = this.selectedTemplateId();
+    if (!id) return false;
+    const details = this.selectedTemplateDetails();
+    if (!details || details.slots.length === 0) return true;
+    const vals = this.templateParamValues();
+    return details.slots.every((s) => (vals[s.key] ?? '').trim().length > 0);
+  });
 
   readonly currentUserId = computed(() => this.authService.user()?.id ?? null);
+  private readonly statusPatchCache = new Map<string, Partial<MessageDto>>();
+  private readonly conversationMessagesCache = new Map<string, MessageDto[]>();
+
+  @HostListener('document:visibilitychange')
+  onVisibilityChange(): void {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      const wasDisconnected = this.realtime.connectionState() !== 'connected';
+      this.realtime.ensureConnected();
+      if (wasDisconnected) {
+        this.refreshAll();
+      }
+    }
+  }
 
   ngOnInit(): void {
     this.loadConversations();
@@ -545,6 +724,10 @@ export class InboxComponent implements OnInit, OnDestroy {
     );
     this.subs.add(
       this.realtime.reconnected$.subscribe(() => {
+        const active = this.selectedConversation();
+        if (active) {
+          this.realtime.subscribeConversation(active.id);
+        }
         this.refreshAll();
       }),
     );
@@ -674,9 +857,25 @@ export class InboxComponent implements OnInit, OnDestroy {
             return;
           }
           if (appendOlder) {
-            this.messages.set(this.mergeDeduplicatedMessages(res.items, this.messages()));
+            const el = this.threadScroll()?.nativeElement;
+            const prevHeight = el?.scrollHeight ?? 0;
+            const patchedIncoming = res.items.map((m) => this.applyCachedStatusPatch(m));
+            const merged = this.mergeDeduplicatedMessages(patchedIncoming, this.messages());
+            this.messages.set(merged);
+            this.conversationMessagesCache.set(conversationId, merged);
+            if (el) {
+              setTimeout(() => {
+                el.scrollTop += el.scrollHeight - prevHeight;
+              }, 0);
+            }
           } else {
-            this.messages.set(res.items);
+            const patched = res.items.map((m) => this.applyCachedStatusPatch(m));
+            const existingForConv =
+              this.selectedConversation()?.id === conversationId ? this.messages() : [];
+            const merged = this.mergeDeduplicatedMessages(existingForConv, patched);
+            this.messages.set(merged);
+            this.conversationMessagesCache.set(conversationId, merged);
+            this.scrollToBottom();
           }
           this.messagesCursor.set(res.nextCursor);
           this.messagesHasMore.set(res.hasMore);
@@ -726,7 +925,9 @@ export class InboxComponent implements OnInit, OnDestroy {
         next: (res) => {
           this.sending.set(false);
           this.textBody.set('');
-          this.messages.set(this.mergeDeduplicatedMessages(this.messages(), [res.message]));
+          const patched = this.applyCachedStatusPatch(res.message);
+          this.messages.set(this.mergeDeduplicatedMessages(this.messages(), [patched]));
+          this.scrollToBottom();
         },
         error: (err) => {
           this.sending.set(false);
@@ -735,12 +936,38 @@ export class InboxComponent implements OnInit, OnDestroy {
       });
   }
 
+  onSelectTemplate(templateId: string): void {
+    this.selectedTemplateId.set(templateId);
+    const tpl = this.templates().find((t) => t.id === templateId);
+    const details = tpl ? extractTemplateParameterSlots(tpl) : null;
+    const conv = this.selectedConversation();
+    const nextValues: Record<string, string> = {};
+    if (
+      details &&
+      details.slots.length > 0 &&
+      conv?.contactName &&
+      details.slots[0]?.key === 'body:1'
+    ) {
+      nextValues['body:1'] = conv.contactName;
+    }
+    this.templateParamValues.set(nextValues);
+  }
+
+  setTemplateParamValue(key: string, value: string): void {
+    this.templateParamValues.update((prev) => ({ ...prev, [key]: value }));
+  }
+
   sendTemplateReply(): void {
     const conv = this.selectedConversation();
     const templateId = this.selectedTemplateId();
-    if (!conv || !templateId || this.sending()) {
+    if (!conv || !templateId || this.sending() || !this.canSendSelectedTemplate()) {
       return;
     }
+
+    const details = this.selectedTemplateDetails();
+    const components = details
+      ? buildTemplateSendComponents(details.slots, this.templateParamValues())
+      : undefined;
 
     this.sending.set(true);
     this.errorMessage.set(null);
@@ -749,11 +976,14 @@ export class InboxComponent implements OnInit, OnDestroy {
         contactId: conv.contactId,
         phoneNumberId: conv.phoneNumberId,
         templateId,
+        ...(components ? { components } : {}),
       })
       .subscribe({
         next: (res) => {
           this.sending.set(false);
-          this.messages.set(this.mergeDeduplicatedMessages(this.messages(), [res.message]));
+          const patched = this.applyCachedStatusPatch(res.message);
+          this.messages.set(this.mergeDeduplicatedMessages(this.messages(), [patched]));
+          this.scrollToBottom();
         },
         error: (err) => {
           this.sending.set(false);
@@ -801,9 +1031,25 @@ export class InboxComponent implements OnInit, OnDestroy {
   handleRealtimeEvent(event: RealtimeEventEnvelope): void {
     const payload = event.payload ?? {};
     if (event.eventType === 'message.created') {
-      const msg = payload['message'] as MessageDto | undefined;
-      if (msg && msg.id && msg.conversationId === this.selectedConversation()?.id) {
-        this.messages.set(this.mergeDeduplicatedMessages(this.messages(), [msg]));
+      const rawMsg = payload['message'] as MessageDto | undefined;
+      if (rawMsg && rawMsg.id) {
+        const msg = this.applyCachedStatusPatch(rawMsg);
+        if (msg.conversationId === this.selectedConversation()?.id) {
+          const el = this.threadScroll()?.nativeElement;
+          const nearBottom = !el || el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+          this.messages.set(this.mergeDeduplicatedMessages(this.messages(), [msg]));
+          if (nearBottom) {
+            this.scrollToBottom();
+          }
+        } else {
+          const cached = this.conversationMessagesCache.get(msg.conversationId);
+          if (cached) {
+            this.conversationMessagesCache.set(
+              msg.conversationId,
+              this.mergeDeduplicatedMessages(cached, [msg]),
+            );
+          }
+        }
       }
       return;
     }
@@ -812,11 +1058,48 @@ export class InboxComponent implements OnInit, OnDestroy {
       const messageId = payload['messageId'];
       const status = payload['status'];
       if (typeof messageId === 'string' && typeof status === 'string') {
+        const patch: Partial<MessageDto> = {
+          status: status as MessageDto['status'],
+          ...(typeof payload['updatedAt'] === 'string' ? { updatedAt: payload['updatedAt'] } : {}),
+          ...(typeof payload['sentAt'] === 'string' ? { sentAt: payload['sentAt'] } : {}),
+          ...(typeof payload['deliveredAt'] === 'string'
+            ? { deliveredAt: payload['deliveredAt'] }
+            : {}),
+          ...(typeof payload['readAt'] === 'string' ? { readAt: payload['readAt'] } : {}),
+          ...(typeof payload['failedAt'] === 'string' ? { failedAt: payload['failedAt'] } : {}),
+          ...(typeof payload['cancelledAt'] === 'string'
+            ? { cancelledAt: payload['cancelledAt'] }
+            : {}),
+          ...(typeof payload['metaMessageId'] === 'string'
+            ? { metaMessageId: payload['metaMessageId'] }
+            : {}),
+          ...(payload['failureCode'] !== undefined
+            ? { failureCode: (payload['failureCode'] as string | null) ?? null }
+            : {}),
+          ...(payload['failureMessage'] !== undefined
+            ? { failureMessage: (payload['failureMessage'] as string | null) ?? null }
+            : {}),
+        };
+
+        const prevPatch = this.statusPatchCache.get(messageId);
+        if (!prevPatch?.status || canAdvanceMessageStatus(prevPatch.status, status)) {
+          this.statusPatchCache.set(messageId, { ...prevPatch, ...patch });
+        }
+
         this.messages.update((items) =>
-          items.map((m) =>
-            m.id === messageId ? { ...m, status: status as MessageDto['status'] } : m,
-          ),
+          items.map((m) => (m.id === messageId ? this.mergeMessageWithPatch(m, patch) : m)),
         );
+
+        const convId = payload['conversationId'];
+        if (typeof convId === 'string') {
+          const cached = this.conversationMessagesCache.get(convId);
+          if (cached) {
+            this.conversationMessagesCache.set(
+              convId,
+              cached.map((m) => (m.id === messageId ? this.mergeMessageWithPatch(m, patch) : m)),
+            );
+          }
+        }
       }
       return;
     }
@@ -902,13 +1185,97 @@ export class InboxComponent implements OnInit, OnDestroy {
     }
   }
 
+  private scrollToBottom(): void {
+    setTimeout(() => {
+      const el = this.threadScroll()?.nativeElement;
+      if (el) {
+        el.scrollTop = el.scrollHeight;
+      }
+    }, 0);
+  }
+
+  private mergeMessageWithPatch(msg: MessageDto, patch: Partial<MessageDto>): MessageDto {
+    if (!patch.status) {
+      return msg;
+    }
+    if (msg.status === patch.status) {
+      return {
+        ...msg,
+        updatedAt: patch.updatedAt ?? msg.updatedAt,
+        sentAt: patch.sentAt ?? msg.sentAt,
+        deliveredAt: patch.deliveredAt ?? msg.deliveredAt,
+        readAt: patch.readAt ?? msg.readAt,
+        failedAt: patch.failedAt ?? msg.failedAt,
+        cancelledAt: patch.cancelledAt ?? msg.cancelledAt,
+        metaMessageId: patch.metaMessageId ?? msg.metaMessageId,
+        failureCode: patch.failureCode !== undefined ? patch.failureCode : msg.failureCode,
+        failureMessage:
+          patch.failureMessage !== undefined ? patch.failureMessage : msg.failureMessage,
+      };
+    }
+    if (!canAdvanceMessageStatus(msg.status, patch.status)) {
+      return msg;
+    }
+    return {
+      ...msg,
+      ...patch,
+      status: patch.status,
+    };
+  }
+
+  private applyCachedStatusPatch(msg: MessageDto): MessageDto {
+    const cached = this.statusPatchCache.get(msg.id);
+    return cached ? this.mergeMessageWithPatch(msg, cached) : msg;
+  }
+
   private mergeDeduplicatedMessages(existing: MessageDto[], incoming: MessageDto[]): MessageDto[] {
     const byId = new Map<string, MessageDto>();
     for (const m of existing) byId.set(m.id, m);
-    for (const m of incoming) byId.set(m.id, m);
+    for (const m of incoming) {
+      const prev = byId.get(m.id);
+      if (!prev) {
+        byId.set(m.id, m);
+      } else if (canAdvanceMessageStatus(prev.status, m.status) || prev.status === m.status) {
+        byId.set(m.id, this.mergeMessageWithPatch(prev, m));
+      } else {
+        byId.set(m.id, this.mergeMessageWithPatch(m, prev));
+      }
+    }
     return Array.from(byId.values()).sort(
       (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
     );
+  }
+
+  messageStatusUi(status: string): MessageStatusUiMeta {
+    return (
+      MESSAGE_STATUS_UI[status] ?? {
+        label: status,
+        iconClass: 'fa-solid fa-circle-info',
+        textClass: 'text-muted',
+      }
+    );
+  }
+
+  friendlyFailureMessage(msg: MessageDto): string {
+    if (msg.status === 'UNKNOWN') {
+      return 'Delivery status could not be confirmed yet.';
+    }
+    const raw = msg.failureMessage?.trim();
+    if (!raw) {
+      return 'Message could not be sent. Please check the number or WhatsApp connection.';
+    }
+    return raw;
+  }
+
+  statusTooltip(msg: MessageDto): string {
+    const parts: string[] = [this.messageStatusUi(msg.status).label];
+    if (msg.failureCode) {
+      parts.push(`Code: ${msg.failureCode}`);
+    }
+    if (msg.failureMessage) {
+      parts.push(msg.failureMessage);
+    }
+    return parts.join(' — ');
   }
 
   private upsertConversationInList(updated: ConversationDto): void {

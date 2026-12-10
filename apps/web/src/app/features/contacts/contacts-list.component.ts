@@ -14,7 +14,7 @@ import { ContactsApiService } from './contacts.service';
       <div>
         <h1 class="h3 mb-1">Contacts</h1>
         <p class="text-muted mb-0">
-          Manage tenant contacts, consent states, and CSV imports/exports.
+          Manage your customer contacts, WhatsApp permissions, and CSV imports/exports.
         </p>
       </div>
       <div class="d-flex flex-wrap gap-2">
@@ -46,7 +46,7 @@ import { ContactsApiService } from './contacts.service';
             <input
               type="text"
               class="form-control"
-              placeholder="Name, +E.164 phone, or email"
+              placeholder="Name, phone (+91...), or email"
               [(ngModel)]="search"
               (keyup.enter)="applyFilters()"
             />
@@ -110,11 +110,58 @@ import { ContactsApiService } from './contacts.service';
         </div>
       </div>
     } @else {
+      @if (selectedIds().size > 0) {
+        <div
+          class="alert alert-light border shadow-sm d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3"
+          role="region"
+          aria-label="Bulk consent actions"
+        >
+          <span class="fw-semibold"> {{ selectedIds().size }} contact(s) selected </span>
+          <div class="d-flex flex-wrap gap-2">
+            <button
+              type="button"
+              class="btn btn-success btn-sm"
+              [disabled]="updatingConsent()"
+              (click)="applyBulkConsent('OPTED_IN')"
+            >
+              <i class="fa-solid fa-check me-1"></i>
+              {{ updatingConsent() ? 'Updating...' : 'Mark Opted In (Allow)' }}
+            </button>
+            <button
+              type="button"
+              class="btn btn-outline-danger btn-sm"
+              [disabled]="updatingConsent()"
+              (click)="applyBulkConsent('OPTED_OUT')"
+            >
+              <i class="fa-solid fa-ban me-1"></i>
+              Mark Opted Out
+            </button>
+            <button
+              type="button"
+              class="btn btn-outline-secondary btn-sm"
+              [disabled]="updatingConsent()"
+              (click)="clearSelection()"
+            >
+              Clear
+            </button>
+          </div>
+        </div>
+      }
+
       <div class="card border-0 shadow-sm">
         <div class="table-responsive">
           <table class="table table-hover align-middle mb-0">
             <thead class="table-light">
               <tr>
+                <th style="width: 36px">
+                  <input
+                    type="checkbox"
+                    class="form-check-input"
+                    aria-label="Select all contacts on this page"
+                    [checked]="allSelectedOnPage()"
+                    (change)="toggleSelectAllOnPage()"
+                  />
+                </th>
                 <th>Name</th>
                 <th>Phone (E.164)</th>
                 <th>Consent</th>
@@ -126,6 +173,15 @@ import { ContactsApiService } from './contacts.service';
             <tbody>
               @for (contact of contacts(); track contact.id) {
                 <tr>
+                  <td>
+                    <input
+                      type="checkbox"
+                      class="form-check-input"
+                      [attr.aria-label]="'Select ' + (contact.name || contact.phoneE164)"
+                      [checked]="isSelected(contact.id)"
+                      (change)="toggleSelectOne(contact.id)"
+                    />
+                  </td>
                   <td>
                     <a
                       [routerLink]="['/contacts', contact.id]"
@@ -141,14 +197,38 @@ import { ContactsApiService } from './contacts.service';
                     <code>{{ contact.phoneE164 }}</code>
                   </td>
                   <td>
-                    <span
-                      class="badge"
-                      [class.bg-success]="contact.consentStatus === 'OPTED_IN'"
-                      [class.bg-danger]="contact.consentStatus === 'OPTED_OUT'"
-                      [class.bg-secondary]="contact.consentStatus === 'UNKNOWN'"
-                    >
-                      {{ contact.consentStatus }}
-                    </span>
+                    <div class="d-flex flex-wrap align-items-center gap-1">
+                      <span
+                        class="badge"
+                        [class.bg-success]="contact.consentStatus === 'OPTED_IN'"
+                        [class.bg-danger]="contact.consentStatus === 'OPTED_OUT'"
+                        [class.bg-secondary]="contact.consentStatus === 'UNKNOWN'"
+                      >
+                        {{ contact.consentStatus }}
+                      </span>
+                      @if (contact.consentStatus !== 'OPTED_IN') {
+                        <button
+                          type="button"
+                          class="btn btn-outline-success btn-sm py-0 px-1"
+                          title="Mark as Opted In"
+                          [disabled]="updatingConsent()"
+                          (click)="quickUpdateConsent(contact, 'OPTED_IN')"
+                        >
+                          Allow
+                        </button>
+                      }
+                      @if (contact.consentStatus !== 'OPTED_OUT') {
+                        <button
+                          type="button"
+                          class="btn btn-outline-danger btn-sm py-0 px-1"
+                          title="Mark as Opted Out"
+                          [disabled]="updatingConsent()"
+                          (click)="quickUpdateConsent(contact, 'OPTED_OUT')"
+                        >
+                          Opt Out
+                        </button>
+                      }
+                    </div>
                   </td>
                   <td>
                     @for (grp of contact.groups; track grp.id) {
@@ -168,6 +248,14 @@ import { ContactsApiService } from './contacts.service';
                   </td>
                   <td class="text-end">
                     <div class="btn-group btn-group-sm">
+                      <a
+                        routerLink="/messages/compose"
+                        [queryParams]="{ contactId: contact.id }"
+                        class="btn btn-outline-success"
+                        title="Send WhatsApp message"
+                      >
+                        Message
+                      </a>
                       <a [routerLink]="['/contacts', contact.id]" class="btn btn-outline-secondary">
                         Details
                       </a>
@@ -239,6 +327,8 @@ export class ContactsListComponent implements OnInit {
   readonly groups = signal<ContactGroupDto[]>([]);
   readonly loading = signal(false);
   readonly exporting = signal(false);
+  readonly updatingConsent = signal(false);
+  readonly selectedIds = signal<Set<string>>(new Set());
   readonly error = signal<string | null>(null);
   readonly success = signal<string | null>(null);
   readonly page = signal(1);
@@ -285,6 +375,7 @@ export class ContactsListComponent implements OnInit {
           this.contacts.set(res.items);
           this.total.set(res.total);
           this.totalPages.set(res.totalPages);
+          this.selectedIds.set(new Set());
           this.loading.set(false);
         },
         error: (err) => {
@@ -331,5 +422,96 @@ export class ContactsListComponent implements OnInit {
         this.exporting.set(false);
       },
     });
+  }
+
+  isSelected(contactId: string): boolean {
+    return this.selectedIds().has(contactId);
+  }
+
+  allSelectedOnPage(): boolean {
+    const items = this.contacts();
+    return items.length > 0 && items.every((c) => this.selectedIds().has(c.id));
+  }
+
+  toggleSelectOne(contactId: string): void {
+    const next = new Set(this.selectedIds());
+    if (next.has(contactId)) {
+      next.delete(contactId);
+    } else {
+      next.add(contactId);
+    }
+    this.selectedIds.set(next);
+  }
+
+  toggleSelectAllOnPage(): void {
+    const items = this.contacts();
+    if (this.allSelectedOnPage()) {
+      this.selectedIds.set(new Set());
+    } else {
+      this.selectedIds.set(new Set(items.map((c) => c.id)));
+    }
+  }
+
+  clearSelection(): void {
+    this.selectedIds.set(new Set());
+  }
+
+  quickUpdateConsent(contact: ContactDto, status: 'OPTED_IN' | 'OPTED_OUT'): void {
+    if (this.updatingConsent()) {
+      return;
+    }
+    this.updatingConsent.set(true);
+    this.error.set(null);
+    this.success.set(null);
+    this.contactsApi
+      .recordConsent(contact.id, {
+        status,
+        purpose: 'whatsapp_marketing',
+        source: 'contacts_list_quick_action',
+      })
+      .subscribe({
+        next: () => {
+          this.updatingConsent.set(false);
+          this.success.set(
+            `${contact.name || contact.phoneE164} marked as ${status === 'OPTED_IN' ? 'Opted In' : 'Opted Out'}.`,
+          );
+          this.loadContacts();
+        },
+        error: (err) => {
+          this.updatingConsent.set(false);
+          this.error.set(err?.error?.error?.message ?? 'Could not update consent status');
+        },
+      });
+  }
+
+  applyBulkConsent(status: 'OPTED_IN' | 'OPTED_OUT'): void {
+    const ids = Array.from(this.selectedIds());
+    if (ids.length === 0 || this.updatingConsent()) {
+      return;
+    }
+    this.updatingConsent.set(true);
+    this.error.set(null);
+    this.success.set(null);
+    this.contactsApi
+      .bulkRecordConsent({
+        contactIds: ids,
+        status,
+        purpose: 'whatsapp_marketing',
+        source: 'contacts_list_bulk',
+      })
+      .subscribe({
+        next: (res) => {
+          this.updatingConsent.set(false);
+          this.selectedIds.set(new Set());
+          this.success.set(
+            `Updated consent to ${status === 'OPTED_IN' ? 'Opted In' : 'Opted Out'} for ${res.updatedCount} contact(s).`,
+          );
+          this.loadContacts();
+        },
+        error: (err) => {
+          this.updatingConsent.set(false);
+          this.error.set(err?.error?.error?.message ?? 'Could not update consent statuses');
+        },
+      });
   }
 }

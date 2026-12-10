@@ -26,17 +26,65 @@ interface ApiSuccessEnvelope<T> {
   data: T;
 }
 
-function hasCsrfCookie(): boolean {
-  return typeof document !== 'undefined' && document.cookie.includes('wa_csrf=');
+export function readCsrfCookie(): string | null {
+  if (typeof document === 'undefined' || !document.cookie) {
+    return null;
+  }
+  const prefix = 'wa_csrf=';
+  for (const part of document.cookie.split(';')) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(prefix)) {
+      const value = decodeURIComponent(trimmed.slice(prefix.length));
+      return value.length > 0 ? value : null;
+    }
+  }
+  return null;
 }
 
 @Injectable({ providedIn: 'root' })
 export class AuthService {
   private readonly http = inject(HttpClient);
   private inFlightRefresh$: Observable<boolean> | null = null;
+  private inFlightCsrf$: Observable<string | null> | null = null;
+  private fallbackCsrfToken: string | null = null;
 
   readonly user = signal<AuthUser | null>(null);
   readonly loaded = signal<boolean>(false);
+
+  getCurrentCsrfToken(): string | null {
+    return readCsrfCookie() ?? this.fallbackCsrfToken;
+  }
+
+  ensureCsrfToken(forceRefresh = false): Observable<string | null> {
+    if (!forceRefresh) {
+      const existing = readCsrfCookie();
+      if (existing) {
+        this.fallbackCsrfToken = existing;
+        return of(existing);
+      }
+    }
+
+    if (!this.inFlightCsrf$) {
+      const url = forceRefresh
+        ? `${environment.apiBaseUrl}/auth/csrf?rotate=1`
+        : `${environment.apiBaseUrl}/auth/csrf`;
+      this.inFlightCsrf$ = this.http.get<ApiSuccessEnvelope<{ csrfToken: string }>>(url).pipe(
+        map((res) => res.data.csrfToken || null),
+        tap((token) => {
+          if (token) {
+            this.fallbackCsrfToken = token;
+          }
+        }),
+        catchError(() => of(null)),
+        finalize(() => {
+          this.inFlightCsrf$ = null;
+        }),
+        shareReplay(1),
+      );
+    }
+
+    return this.inFlightCsrf$;
+  }
 
   private fetchProfile(): Observable<AuthUser | null> {
     return this.http
@@ -53,7 +101,7 @@ export class AuthService {
   loadCurrentUser(): Observable<AuthUser | null> {
     return this.fetchProfile().pipe(
       catchError((err: unknown) => {
-        if (err instanceof HttpErrorResponse && err.status === 401 && hasCsrfCookie()) {
+        if (err instanceof HttpErrorResponse && err.status === 401 && this.getCurrentCsrfToken()) {
           return this.refreshSession().pipe(
             switchMap((refreshed) => (refreshed ? this.fetchProfile() : of(null))),
             catchError(() => {
@@ -69,7 +117,7 @@ export class AuthService {
   }
 
   refreshSession(): Observable<boolean> {
-    if (!hasCsrfCookie()) {
+    if (!this.getCurrentCsrfToken()) {
       return of(false);
     }
     if (!this.inFlightRefresh$) {
@@ -77,7 +125,36 @@ export class AuthService {
         .post<ApiSuccessEnvelope<unknown>>(`${environment.apiBaseUrl}/auth/refresh`, {})
         .pipe(
           map(() => true),
-          catchError(() => of(false)),
+          catchError((err: unknown) => {
+            if (
+              err instanceof HttpErrorResponse &&
+              err.status === 403 &&
+              err.error?.error?.code === 'CSRF_INVALID'
+            ) {
+              return this.ensureCsrfToken(true).pipe(
+                switchMap((fresh) => {
+                  if (!fresh) {
+                    return of(false);
+                  }
+                  return this.http
+                    .post<ApiSuccessEnvelope<unknown>>(`${environment.apiBaseUrl}/auth/refresh`, {})
+                    .pipe(
+                      map(() => true),
+                      catchError(() => of(false)),
+                    );
+                }),
+              );
+            }
+            return of(false);
+          }),
+          tap((ok) => {
+            if (ok) {
+              const cookieToken = readCsrfCookie();
+              if (cookieToken) {
+                this.fallbackCsrfToken = cookieToken;
+              }
+            }
+          }),
           finalize(() => {
             this.inFlightRefresh$ = null;
           }),
@@ -93,7 +170,16 @@ export class AuthService {
         email,
         password,
       })
-      .pipe(switchMap(() => this.loadCurrentUser()));
+      .pipe(
+        tap(() => {
+          const cookieToken = readCsrfCookie();
+          if (cookieToken) {
+            this.fallbackCsrfToken = cookieToken;
+          }
+        }),
+        switchMap(() => this.ensureCsrfToken(false)),
+        switchMap(() => this.loadCurrentUser()),
+      );
   }
 
   logout(): Observable<void> {
@@ -111,5 +197,6 @@ export class AuthService {
   clearSession(): void {
     this.user.set(null);
     this.loaded.set(true);
+    this.fallbackCsrfToken = null;
   }
 }

@@ -1,5 +1,53 @@
 export type TenantStatus = 'ACTIVE' | 'SUSPENDED' | 'DELETED';
 export type MembershipStatus = 'INVITED' | 'ACTIVE' | 'SUSPENDED';
+export type UserAccountStatus = 'ACTIVE' | 'PENDING_VERIFICATION' | 'SUSPENDED' | 'DELETED';
+export type WabaConnectionStatus = 'PENDING' | 'CONNECTED' | 'ACTION_REQUIRED' | 'DISCONNECTED';
+
+export interface TenantOwnerSummary {
+  membershipId: string;
+  userId: string;
+  name: string;
+  email: string;
+  accountStatus: UserAccountStatus;
+  membershipStatus: MembershipStatus;
+  userCreatedAt: string;
+  membershipCreatedAt: string;
+}
+
+export interface WhatsappConnectionSummary {
+  status: WabaConnectionStatus;
+  displayName: string;
+  metaWabaId: string;
+  phoneNumbersCount: number;
+  primaryPhoneNumber: string | null;
+}
+
+export interface AddTenantOwnerRequest {
+  name: string;
+  email: string;
+  mobileNumber?: string;
+  accountStatus: 'ACTIVE' | 'PENDING_VERIFICATION';
+  reason: string;
+}
+
+export interface AddTenantOwnerResponse {
+  owner: TenantOwnerSummary;
+  existingUserReused: boolean;
+  passwordSetupRequired: boolean;
+}
+
+export interface TransferOwnershipRequest {
+  fromMembershipId: string;
+  toUserEmail: string;
+  previousOwnerAction: 'DEMOTE_TO_AGENT' | 'REMOVE';
+  reason: string;
+}
+
+export interface TransferOwnershipResponse {
+  previousOwnerUserId: string;
+  previousOwnerAction: 'DEMOTE_TO_AGENT' | 'REMOVE';
+  newOwner: TenantOwnerSummary;
+}
 
 export interface PaginationMeta {
   page: number;
@@ -13,6 +61,14 @@ export interface PaginatedResponse<T> {
   pagination: PaginationMeta;
 }
 
+export interface TenantMemberPreview {
+  id: string;
+  name: string;
+  email: string;
+  roleName: string;
+  status: MembershipStatus;
+}
+
 export interface PlatformTenantSummary {
   id: string;
   name: string;
@@ -21,6 +77,7 @@ export interface PlatformTenantSummary {
   timezone: string;
   plan: { id: string; code: string; name: string } | null;
   membershipCount: number;
+  members?: TenantMemberPreview[];
   createdAt: string;
   updatedAt: string;
 }
@@ -39,6 +96,7 @@ export interface PlatformAdminOverview {
     status: TenantStatus;
     timezone: string;
     plan: { id: string; code: string; name: string } | null;
+    members?: TenantMemberPreview[];
     createdAt: string;
     updatedAt: string;
   }>;
@@ -46,6 +104,8 @@ export interface PlatformAdminOverview {
 
 export interface PlatformTenantDetail extends PlatformTenantSummary {
   deletedAt: string | null;
+  owners?: TenantOwnerSummary[];
+  whatsappConnection?: WhatsappConnectionSummary | null;
   membershipStats: {
     total: number;
     active: number;
