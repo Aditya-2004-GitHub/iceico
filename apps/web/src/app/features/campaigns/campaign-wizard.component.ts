@@ -207,6 +207,79 @@ const EXCLUSION_REASONS: CampaignExclusionReasonDto[] = [
                   </div>
                 }
 
+                @if (requiresHeaderImage()) {
+                  <div class="mt-3 p-3 border rounded bg-white">
+                    <label for="headerImageUpload" class="form-label fw-semibold mb-1">
+                      Header Image <span class="text-danger">*</span>
+                    </label>
+                    <p class="small text-muted mb-2">
+                      Required for this IMAGE-header template. Upload JPG, JPEG, or PNG (max 5 MB).
+                    </p>
+                    <input
+                      id="headerImageUpload"
+                      type="file"
+                      class="form-control form-control-sm"
+                      accept=".jpg,.jpeg,.png,image/jpeg,image/png"
+                      [disabled]="uploadingHeaderImage() || submitting()"
+                      (change)="onHeaderImageSelected($event)"
+                    />
+                    @if (uploadingHeaderImage()) {
+                      <div class="small text-muted mt-2">
+                        <span
+                          class="spinner-border spinner-border-sm text-success me-1"
+                          aria-hidden="true"
+                        ></span>
+                        Uploading header image...
+                      </div>
+                    }
+                    @if (headerImageError()) {
+                      <div class="alert alert-danger py-1 px-2 small mt-2 mb-0">
+                        {{ headerImageError() }}
+                      </div>
+                    }
+                    @if (headerMediaAssetId()) {
+                      <div
+                        class="mt-2 d-flex align-items-center justify-content-between gap-2 bg-light border rounded p-2"
+                      >
+                        <div class="d-flex align-items-center gap-2 min-width-0">
+                          @if (headerImagePreviewUrl()) {
+                            <img
+                              [src]="headerImagePreviewUrl()"
+                              [alt]="headerImageFilename() || 'Header image preview'"
+                              class="rounded border"
+                              style="width: 48px; height: 48px; object-fit: cover"
+                            />
+                          } @else {
+                            <i class="fa-regular fa-image fs-4 text-success" aria-hidden="true"></i>
+                          }
+                          <div class="min-width-0">
+                            <div class="small fw-semibold text-truncate">
+                              {{ headerImageFilename() || 'Uploaded header image' }}
+                            </div>
+                            <div class="text-success" style="font-size: 0.75rem">
+                              <i class="fa-solid fa-circle-check me-1"></i>Ready for campaign
+                              dispatch
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          class="btn btn-outline-danger btn-sm flex-shrink-0"
+                          [disabled]="uploadingHeaderImage() || submitting()"
+                          (click)="clearHeaderImage()"
+                        >
+                          <i class="fa-solid fa-trash-can me-1"></i>Remove
+                        </button>
+                      </div>
+                    } @else if (!uploadingHeaderImage()) {
+                      <div class="small text-danger mt-2">
+                        <i class="fa-solid fa-triangle-exclamation me-1"></i>
+                        Upload a header image before materializing or scheduling this campaign.
+                      </div>
+                    }
+                  </div>
+                }
+
                 @if (templatePreview().variableIndices.length > 0) {
                   <div class="mt-3">
                     <h3 class="h6 mb-2">Template Variables</h3>
@@ -256,6 +329,19 @@ const EXCLUSION_REASONS: CampaignExclusionReasonDto[] = [
                           </span>
                           @if (templatePreview().headerText) {
                             <div class="fw-semibold">{{ templatePreview().headerText }}</div>
+                          } @else if (templatePreview().headerFormat === 'IMAGE') {
+                            @if (headerImagePreviewUrl()) {
+                              <img
+                                [src]="headerImagePreviewUrl()"
+                                alt="Campaign header preview"
+                                class="img-fluid rounded border mt-1"
+                                style="max-height: 160px; object-fit: contain"
+                              />
+                            } @else {
+                              <div class="small text-muted">
+                                IMAGE header — upload a JPG or PNG image to preview it here.
+                              </div>
+                            }
                           } @else {
                             <div class="small text-muted">
                               Non-text header ({{ templatePreview().headerFormat }}); media preview
@@ -493,6 +579,23 @@ const EXCLUSION_REASONS: CampaignExclusionReasonDto[] = [
                 }
               </dd>
 
+              @if (requiresHeaderImage()) {
+                <dt class="col-sm-3 text-muted">Header Image</dt>
+                <dd class="col-sm-9">
+                  @if (headerMediaAssetId()) {
+                    <span class="text-success fw-semibold">
+                      <i class="fa-solid fa-circle-check me-1"></i>
+                      {{ headerImageFilename() || 'Uploaded image ready' }}
+                    </span>
+                  } @else {
+                    <span class="text-danger">
+                      <i class="fa-solid fa-triangle-exclamation me-1"></i>
+                      Missing required header image (upload in Step 2)
+                    </span>
+                  }
+                </dd>
+              }
+
               <dt class="col-sm-3 text-muted">Selected Groups</dt>
               <dd class="col-sm-9">{{ selectedGroupIds().length }} group(s)</dd>
 
@@ -523,9 +626,11 @@ const EXCLUSION_REASONS: CampaignExclusionReasonDto[] = [
                 class="btn btn-success"
                 [disabled]="
                   submitting() ||
+                  uploadingHeaderImage() ||
                   !isNameValid() ||
                   selectedGroupIds().length === 0 ||
-                  isAudienceLocked()
+                  isAudienceLocked() ||
+                  (requiresHeaderImage() && !headerMediaAssetId())
                 "
                 (click)="saveDraft(true)"
               >
@@ -598,6 +703,11 @@ export class CampaignWizardComponent implements OnInit {
   readonly selectedTemplateId = signal('');
   readonly templateLanguageFilter = signal('');
   templateVariables: Record<number, string> = {};
+  readonly headerMediaAssetId = signal<string | null>(null);
+  readonly headerImageFilename = signal<string | null>(null);
+  readonly headerImagePreviewUrl = signal<string | null>(null);
+  readonly uploadingHeaderImage = signal(false);
+  readonly headerImageError = signal<string | null>(null);
   filterConsentStatus: ContactConsentStatus | '' = '';
   filterSearch = '';
   filterSource = '';
@@ -616,6 +726,16 @@ export class CampaignWizardComponent implements OnInit {
   });
 
   readonly templatePreview = computed(() => parseTemplatePreview(this.selectedTemplate()));
+  readonly requiresHeaderImage = computed(() => this.templatePreview().headerFormat === 'IMAGE');
+
+  constructor() {
+    this.destroyRef.onDestroy(() => {
+      const url = this.headerImagePreviewUrl();
+      if (url) {
+        URL.revokeObjectURL(url);
+      }
+    });
+  }
 
   ngOnInit(): void {
     const routeId = this.route.snapshot.paramMap.get('campaignId');
@@ -688,6 +808,22 @@ export class CampaignWizardComponent implements OnInit {
       }
       this.templateVariables = mapped;
     }
+    const existingHeaderMediaId = camp.config['headerMediaAssetId'];
+    if (typeof existingHeaderMediaId === 'string' && existingHeaderMediaId.trim()) {
+      this.headerMediaAssetId.set(existingHeaderMediaId.trim());
+      this.headerImageFilename.set('Saved header image');
+      this.campaignsApi
+        .getMediaContentBlob(existingHeaderMediaId.trim())
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe({
+          next: (blob) => {
+            const prev = this.headerImagePreviewUrl();
+            if (prev) URL.revokeObjectURL(prev);
+            this.headerImagePreviewUrl.set(URL.createObjectURL(blob));
+          },
+          error: () => undefined,
+        });
+    }
   }
 
   isNameValid(): boolean {
@@ -721,6 +857,72 @@ export class CampaignWizardComponent implements OnInit {
       this.selectedTemplateId.set(nextId);
     }
     this.templateVariables = {};
+    if (!this.requiresHeaderImage()) {
+      this.clearHeaderImage();
+    }
+  }
+
+  onHeaderImageSelected(event: Event): void {
+    const input = event.target as HTMLInputElement | null;
+    const file = input?.files?.[0] ?? null;
+    if (input) {
+      input.value = '';
+    }
+    if (!file) return;
+
+    this.headerImageError.set(null);
+    const mime = file.type.trim().toLowerCase();
+    const name = file.name.trim().toLowerCase();
+    const validType =
+      mime === 'image/jpeg' ||
+      mime === 'image/jpg' ||
+      mime === 'image/png' ||
+      ((!mime || mime === 'application/octet-stream') &&
+        (name.endsWith('.jpg') || name.endsWith('.jpeg') || name.endsWith('.png')));
+    if (!validType) {
+      this.headerImageError.set('Unsupported image format. Only JPG, JPEG, or PNG is allowed.');
+      return;
+    }
+    if (file.size <= 0) {
+      this.headerImageError.set('Selected image file is empty.');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      this.headerImageError.set('Header image exceeds the maximum allowed size of 5 MB.');
+      return;
+    }
+
+    const localPreviewUrl = URL.createObjectURL(file);
+    this.uploadingHeaderImage.set(true);
+    this.campaignsApi
+      .uploadHeaderImage(file)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (asset) => {
+          this.uploadingHeaderImage.set(false);
+          const prev = this.headerImagePreviewUrl();
+          if (prev) URL.revokeObjectURL(prev);
+          this.headerMediaAssetId.set(asset.id);
+          this.headerImageFilename.set(asset.originalFilename ?? file.name);
+          this.headerImagePreviewUrl.set(localPreviewUrl);
+        },
+        error: (err) => {
+          this.uploadingHeaderImage.set(false);
+          URL.revokeObjectURL(localPreviewUrl);
+          this.headerImageError.set(extractCampaignApiError(err, 'Failed to upload header image.'));
+        },
+      });
+  }
+
+  clearHeaderImage(): void {
+    const prev = this.headerImagePreviewUrl();
+    if (prev) {
+      URL.revokeObjectURL(prev);
+    }
+    this.headerMediaAssetId.set(null);
+    this.headerImageFilename.set(null);
+    this.headerImagePreviewUrl.set(null);
+    this.headerImageError.set(null);
   }
 
   setTemplateVariable(idx: number, val: string): void {
@@ -755,11 +957,17 @@ export class CampaignWizardComponent implements OnInit {
     scheduledAt: string | null;
     config?: Record<string, unknown>;
   } {
-    const existingConfig = this.loadedCampaign()?.config ?? {};
+    const existingConfig = { ...(this.loadedCampaign()?.config ?? {}) };
+    if (!this.requiresHeaderImage() || !this.headerMediaAssetId()) {
+      delete existingConfig['headerMediaAssetId'];
+    }
     const config: Record<string, unknown> = {
       ...existingConfig,
       ...(Object.keys(this.templateVariables).length > 0
         ? { templateVariables: this.templateVariables }
+        : {}),
+      ...(this.requiresHeaderImage() && this.headerMediaAssetId()
+        ? { headerMediaAssetId: this.headerMediaAssetId() }
         : {}),
     };
     const scheduledIso =
@@ -854,7 +1062,11 @@ export class CampaignWizardComponent implements OnInit {
   }
 
   saveDraft(andMaterialize: boolean): void {
-    if (this.submitting() || !this.isNameValid()) {
+    if (this.submitting() || this.uploadingHeaderImage() || !this.isNameValid()) {
+      return;
+    }
+    if (andMaterialize && this.requiresHeaderImage() && !this.headerMediaAssetId()) {
+      this.error.set('Upload a header image in Step 2 before materializing or scheduling.');
       return;
     }
     if (andMaterialize && this.selectedGroupIds().length === 0) {

@@ -188,6 +188,11 @@ export interface OutboundMessageJobPayload {
   purpose: string;
 }
 
+export interface InboundMediaJobPayload {
+  tenantId: string;
+  messageId: string;
+}
+
 export type MessageDirectionType = 'INBOUND' | 'OUTBOUND';
 
 export type MessageTypeValue =
@@ -204,6 +209,17 @@ export type MessageStatusType =
   | 'CANCELLED'
   | 'UNKNOWN';
 
+export interface QuotedMessagePreviewDto {
+  id: string;
+  metaMessageId: string | null;
+  direction: MessageDirectionType;
+  type: MessageTypeValue;
+  senderName: string | null;
+  textPreview: string | null;
+  mediaAssetId: string | null;
+  caption: string | null;
+}
+
 export interface MessageDto {
   id: string;
   conversationId: string;
@@ -219,6 +235,11 @@ export interface MessageDto {
   templateId: string | null;
   templateName: string | null;
   templateLanguage: string | null;
+  mediaAssetId?: string | null;
+  caption?: string | null;
+  replyToMessageId?: string | null;
+  replyToMetaMessageId?: string | null;
+  replyToMessage?: QuotedMessagePreviewDto | null;
   metaMessageId: string | null;
   idempotencyKey: string | null;
   failureCode: string | null;

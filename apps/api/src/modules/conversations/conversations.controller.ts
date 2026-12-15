@@ -21,6 +21,7 @@ export class ConversationsController {
       req.tenant!.tenantId,
       req.auth!.userId,
       query,
+      req.tenant!.permissions.has('inbox:read_all'),
     );
     res.status(200).json(buildSuccessResponse(result, this.requestId(res)));
   };
@@ -34,6 +35,10 @@ export class ConversationsController {
     const conversation = await this.service.getConversationById(
       req.tenant!.tenantId,
       String(req.params['conversationId']),
+      {
+        currentUserId: req.auth!.userId,
+        canReadAll: req.tenant!.permissions.has('inbox:read_all'),
+      },
     );
     res.status(200).json(buildSuccessResponse({ conversation }, this.requestId(res)));
   };
@@ -44,6 +49,10 @@ export class ConversationsController {
       req.tenant!.tenantId,
       String(req.params['conversationId']),
       query,
+      {
+        currentUserId: req.auth!.userId,
+        canReadAll: req.tenant!.permissions.has('inbox:read_all'),
+      },
     );
     res.status(200).json(buildSuccessResponse(result, this.requestId(res)));
   };
@@ -68,6 +77,7 @@ export class ConversationsController {
       String(req.params['conversationId']),
       body.status,
       req.ip,
+      req.tenant!.permissions.has('inbox:read_all'),
     );
     res.status(200).json(buildSuccessResponse({ conversation }, this.requestId(res)));
   };
@@ -76,6 +86,10 @@ export class ConversationsController {
     const conversation = await this.service.markConversationRead(
       req.tenant!.tenantId,
       String(req.params['conversationId']),
+      {
+        currentUserId: req.auth!.userId,
+        canReadAll: req.tenant!.permissions.has('inbox:read_all'),
+      },
     );
     res.status(200).json(buildSuccessResponse({ conversation }, this.requestId(res)));
   };

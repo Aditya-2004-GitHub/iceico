@@ -106,3 +106,5 @@ export function canAdvanceCampaignRecipientStatus(
   const nextRank = CAMPAIGN_RECIPIENT_STATUS_RANK[nextStatus] ?? -1;
   return nextRank > currentRank;
 }
+
+export * from './media-storage.js';

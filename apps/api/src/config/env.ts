@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { parseCsvList } from '@whatsapp-saas/shared-utils';
+import { parseCsvList, validateMediaStorageConfig } from '@whatsapp-saas/shared-utils';
 
 export const apiEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'staging', 'production']).default('development'),
@@ -59,11 +59,61 @@ export const apiEnvSchema = z.object({
   META_TEST_RECIPIENT_PHONE: z.string().trim().optional(),
   META_TEST_TEMPLATE_NAME: z.string().trim().optional(),
   META_TEST_TEMPLATE_LANGUAGE: z.string().trim().optional(),
+  MEDIA_STORAGE_PROVIDER: z.enum(['s3', 'minio']).optional(),
+  MEDIA_S3_ENDPOINT: z.string().trim().optional(),
+  MEDIA_S3_BUCKET: z.string().trim().min(1).default('whatsapp-saas-media-dev'),
+  MEDIA_S3_REGION: z.string().trim().min(1).default('us-east-1'),
+  MEDIA_S3_ACCESS_KEY_ID: z.string().trim().optional(),
+  MEDIA_S3_SECRET_ACCESS_KEY: z.string().trim().optional(),
+  MEDIA_S3_FORCE_PATH_STYLE: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((v) => (v === undefined ? undefined : v === 'true')),
+  MEDIA_MAX_IMAGE_BYTES: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(5 * 1024 * 1024),
+  MEDIA_MAX_VIDEO_BYTES: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(16 * 1024 * 1024),
+  MEDIA_MAX_DOCUMENT_BYTES: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(100 * 1024 * 1024),
+  MEDIA_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(90),
+  MEDIA_MALWARE_SCAN_ENABLED: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
+  WEB_ORIGIN: z.string().url().optional(),
+  MAIL_PROVIDER: z.enum(['dev', 'smtp']).default('dev'),
+  SMTP_HOST: z.string().trim().optional(),
+  SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(587),
+  SMTP_SECURE: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
+  SMTP_USER: z.string().trim().optional(),
+  SMTP_PASS: z.string().optional(),
+  MAIL_FROM_NAME: z.string().trim().min(1).default('ICEICO'),
+  MAIL_FROM_ADDRESS: z.string().trim().optional(),
 });
 
-export type ApiEnv = Omit<z.infer<typeof apiEnvSchema>, 'COOKIE_SECURE'> & {
+export type ApiEnv = Omit<
+  z.infer<typeof apiEnvSchema>,
+  'COOKIE_SECURE' | 'MEDIA_S3_FORCE_PATH_STYLE' | 'MEDIA_STORAGE_PROVIDER'
+> & {
   corsOrigins: string[];
   cookieSecure: boolean;
+  MEDIA_STORAGE_PROVIDER: 's3' | 'minio';
+  mediaS3Endpoint: string | undefined;
+  mediaS3ForcePathStyle: boolean;
+  webOrigin: string;
+  smtpPasswordNormalized: string | undefined;
 };
 
 export function resolveTrustProxySetting(
@@ -134,9 +184,62 @@ export function parseApiEnv(raw: Record<string, string | undefined> = process.en
 
   resolveTrustProxySetting(parsed.data.NODE_ENV, parsed.data.TRUST_PROXY);
 
+  const mediaStorageProvider =
+    parsed.data.MEDIA_STORAGE_PROVIDER ?? (parsed.data.NODE_ENV === 'production' ? 's3' : 'minio');
+  const mediaS3Endpoint =
+    parsed.data.MEDIA_S3_ENDPOINT?.trim() ||
+    (mediaStorageProvider === 'minio' && parsed.data.NODE_ENV !== 'production'
+      ? 'http://localhost:9000'
+      : undefined);
+  const mediaS3ForcePathStyle =
+    parsed.data.MEDIA_S3_FORCE_PATH_STYLE ?? mediaStorageProvider === 'minio';
+
+  validateMediaStorageConfig(
+    {
+      provider: mediaStorageProvider,
+      bucket: parsed.data.MEDIA_S3_BUCKET,
+      region: parsed.data.MEDIA_S3_REGION,
+      endpoint: mediaS3Endpoint,
+      accessKeyId: parsed.data.MEDIA_S3_ACCESS_KEY_ID,
+      secretAccessKey: parsed.data.MEDIA_S3_SECRET_ACCESS_KEY,
+      forcePathStyle: mediaS3ForcePathStyle,
+    },
+    {
+      requireCredentials: parsed.data.NODE_ENV === 'production' && mediaStorageProvider === 'minio',
+    },
+  );
+
+  const corsOrigins = parseCsvList(parsed.data.CORS_ALLOWED_ORIGINS);
+  const webOrigin = parsed.data.WEB_ORIGIN ?? corsOrigins[0] ?? 'http://localhost:4200';
+  const smtpPasswordNormalized = parsed.data.SMTP_PASS
+    ? parsed.data.SMTP_PASS.replace(/\s+/g, '')
+    : undefined;
+
+  if (parsed.data.MAIL_PROVIDER === 'smtp') {
+    const missing: string[] = [];
+    if (!parsed.data.SMTP_HOST) missing.push('SMTP_HOST');
+    if (!parsed.data.SMTP_USER) missing.push('SMTP_USER');
+    if (!smtpPasswordNormalized) missing.push('SMTP_PASS');
+    if (!parsed.data.MAIL_FROM_ADDRESS) {
+      missing.push('MAIL_FROM_ADDRESS');
+    } else if (!z.string().email().safeParse(parsed.data.MAIL_FROM_ADDRESS).success) {
+      throw new Error('Invalid SMTP mail configuration: MAIL_FROM_ADDRESS must be a valid email');
+    }
+    if (missing.length > 0) {
+      throw new Error(
+        `Invalid SMTP mail configuration when MAIL_PROVIDER=smtp: missing ${missing.join(', ')}`,
+      );
+    }
+  }
+
   return {
     ...parsed.data,
-    corsOrigins: parseCsvList(parsed.data.CORS_ALLOWED_ORIGINS),
+    MEDIA_STORAGE_PROVIDER: mediaStorageProvider,
+    corsOrigins,
     cookieSecure,
+    mediaS3Endpoint,
+    mediaS3ForcePathStyle,
+    webOrigin,
+    smtpPasswordNormalized,
   };
 }

@@ -49,6 +49,7 @@ export class ContactsController {
       req.tenant!.tenantId,
       req.auth!.userId,
       contactId,
+      req.tenant!.permissions.has('contacts:browse'),
     );
     res.status(200).json(buildSuccessResponse(details, requestId));
   };
@@ -144,6 +145,7 @@ export class ContactsController {
       req.tenant!.tenantId,
       req.auth!.userId,
       contactId,
+      req.tenant!.permissions.has('contacts:browse'),
     );
     res.status(200).json(buildSuccessResponse({ records }, requestId));
   };
@@ -155,6 +157,7 @@ export class ContactsController {
       req.tenant!.tenantId,
       req.auth!.userId,
       contactId,
+      req.tenant!.permissions.has('contacts:browse'),
     );
     res.status(200).json(buildSuccessResponse(result, requestId));
   };

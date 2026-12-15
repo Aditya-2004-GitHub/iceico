@@ -3,6 +3,8 @@ import { buildSuccessResponse } from '../../common/utils/api-response.js';
 import type { PlatformAdminService } from './platform-admin.service.js';
 import type {
   AddTenantOwnerDto,
+  CreateTenantDto,
+  DeleteTenantDto,
   ListMembershipsQueryDto,
   ListTenantsQueryDto,
   MembershipIdParamDto,
@@ -70,6 +72,24 @@ export class PlatformAdminController {
     const result = await this.service.removeMembership(
       tenantId,
       membershipId,
+      req.auth!.userId,
+      body,
+      req.ip,
+    );
+    res.status(200).json(buildSuccessResponse(result, this.requestId(res)));
+  };
+
+  createTenant = async (req: Request, res: Response): Promise<void> => {
+    const body = req.body as CreateTenantDto;
+    const result = await this.service.createBusinessWorkspace(req.auth!.userId, body, req.ip);
+    res.status(201).json(buildSuccessResponse(result, this.requestId(res)));
+  };
+
+  deleteTenant = async (req: Request, res: Response): Promise<void> => {
+    const { tenantId } = req.validatedParams as TenantIdParamDto;
+    const body = req.body as DeleteTenantDto;
+    const result = await this.service.deleteBusinessWorkspace(
+      tenantId,
       req.auth!.userId,
       body,
       req.ip,

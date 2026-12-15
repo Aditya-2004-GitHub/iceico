@@ -14,7 +14,12 @@ import type {
   ContactSuppressionDto,
   PaginatedResultDto,
 } from '@whatsapp-saas/shared-types';
-import { ConflictError, NotFoundError, ValidationError } from '../../common/errors/app-error.js';
+import {
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+  ValidationError,
+} from '../../common/errors/app-error.js';
 import { parseContactsCsv, serializeContactsToCsv } from './contacts.csv.js';
 import { normalizePhoneE164 } from './contacts.phone.js';
 import type {
@@ -209,16 +214,35 @@ export class ContactsRepository {
     });
   }
 
+  private async assertContactAccess(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    userId: string,
+    contactId: string,
+    canBrowseAll: boolean,
+  ): Promise<void> {
+    if (canBrowseAll) return;
+    const assigned = await tx.conversation.findFirst({
+      where: { tenantId, contactId, assignedUserId: userId },
+      select: { id: true },
+    });
+    if (!assigned) {
+      throw new ForbiddenError('You do not have access to this contact');
+    }
+  }
+
   async getContactDetails(
     tenantId: string,
     userId: string,
     contactId: string,
+    canBrowseAll = true,
   ): Promise<{
     contact: ContactDto;
     consentHistory: ConsentRecordDto[];
     suppression: ContactSuppressionDto;
   }> {
     return this.db.withTenantAndUserContext(tenantId, userId, async (tx) => {
+      await this.assertContactAccess(tx, tenantId, userId, contactId, canBrowseAll);
       const row = await tx.contact.findFirst({
         where: { id: contactId, tenantId },
         include: {
@@ -489,8 +513,10 @@ export class ContactsRepository {
     tenantId: string,
     userId: string,
     contactId: string,
+    canBrowseAll = true,
   ): Promise<ConsentRecordDto[]> {
     return this.db.withTenantAndUserContext(tenantId, userId, async (tx) => {
+      await this.assertContactAccess(tx, tenantId, userId, contactId, canBrowseAll);
       const contact = await tx.contact.findFirst({
         where: { id: contactId, tenantId },
         select: { id: true },
@@ -547,8 +573,10 @@ export class ContactsRepository {
     tenantId: string,
     userId: string,
     contactId: string,
+    canBrowseAll = true,
   ): Promise<ContactSuppressionDto> {
     return this.db.withTenantAndUserContext(tenantId, userId, async (tx) => {
+      await this.assertContactAccess(tx, tenantId, userId, contactId, canBrowseAll);
       const contact = await tx.contact.findFirst({
         where: { id: contactId, tenantId },
         select: {

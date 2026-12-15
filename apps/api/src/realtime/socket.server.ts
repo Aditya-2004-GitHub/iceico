@@ -22,6 +22,7 @@ import {
   type RealtimeEventPublisher,
   tenantRoom,
   toRealtimeEnvelope,
+  userTenantRoom,
 } from './realtime.events.js';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -112,7 +113,7 @@ export async function createRealtimeGateway(options: {
             typeof envelope.tenantId === 'string' &&
             typeof envelope.eventType === 'string'
           ) {
-            emitEnvelope(envelope);
+            void emitEnvelopeWithResolvedAssignee(envelope);
           }
         } catch (err) {
           logger.warn(
@@ -196,7 +197,11 @@ export async function createRealtimeGateway(options: {
     }
 
     const permissions = new Set(membership.role.permissions.map((rp) => rp.permission.key));
-    if (!permissions.has('contacts:read')) {
+    const canAccessInbox =
+      permissions.has('inbox:read_all') ||
+      permissions.has('inbox:read_assigned') ||
+      permissions.has('contacts:read');
+    if (!canAccessInbox) {
       throw new Error('FORBIDDEN');
     }
 
@@ -250,7 +255,12 @@ export async function createRealtimeGateway(options: {
     ) {
       return false;
     }
-    return membership.role.permissions.some((rp) => rp.permission.key === 'contacts:read');
+    return membership.role.permissions.some(
+      (rp) =>
+        rp.permission.key === 'inbox:read_all' ||
+        rp.permission.key === 'inbox:read_assigned' ||
+        rp.permission.key === 'contacts:read',
+    );
   }
 
   io.use(async (socket, next) => {
@@ -277,7 +287,10 @@ export async function createRealtimeGateway(options: {
 
   io.on('connection', (socket: Socket) => {
     const auth = socket.data as AuthenticatedSocketData;
-    void socket.join(tenantRoom(auth.tenantId));
+    void socket.join(userTenantRoom(auth.tenantId, auth.userId));
+    if (auth.permissions.has('inbox:read_all')) {
+      void socket.join(tenantRoom(auth.tenantId));
+    }
 
     socket.on(
       'conversation:subscribe',
@@ -302,11 +315,15 @@ export async function createRealtimeGateway(options: {
           const exists = await db.withTenantContext(auth.tenantId, (tx) =>
             tx.conversation.findFirst({
               where: { id: conversationId, tenantId: auth.tenantId },
-              select: { id: true },
+              select: { id: true, assignedUserId: true },
             }),
           );
           if (!exists) {
             ack?.({ ok: false, error: 'Conversation not found' });
+            return;
+          }
+          if (!auth.permissions.has('inbox:read_all') && exists.assignedUserId !== auth.userId) {
+            ack?.({ ok: false, error: 'Forbidden' });
             return;
           }
           await socket.join(conversationRoom(auth.tenantId, conversationId));
@@ -330,9 +347,40 @@ export async function createRealtimeGateway(options: {
     );
   });
 
-  function emitEnvelope(envelope: RealtimeEventEnvelope): void {
+  function emitEnvelope(
+    envelope: RealtimeEventEnvelope,
+    resolvedAssignedUserId?: string | null,
+  ): void {
     const tRoom = tenantRoom(envelope.tenantId);
     io.to(tRoom).emit(envelope.eventType, envelope);
+
+    const payload = envelope.payload;
+    const convPayload =
+      typeof payload['conversation'] === 'object' &&
+      payload['conversation'] !== null &&
+      !Array.isArray(payload['conversation'])
+        ? (payload['conversation'] as Record<string, unknown>)
+        : null;
+    const assignedUserId =
+      typeof payload['assignedUserId'] === 'string'
+        ? payload['assignedUserId']
+        : typeof convPayload?.['assignedUserId'] === 'string'
+          ? convPayload['assignedUserId']
+          : (resolvedAssignedUserId ?? null);
+    const previousAssignedUserId =
+      typeof payload['previousAssignedUserId'] === 'string'
+        ? payload['previousAssignedUserId']
+        : null;
+
+    if (assignedUserId) {
+      io.to(userTenantRoom(envelope.tenantId, assignedUserId)).emit(envelope.eventType, envelope);
+    }
+    if (previousAssignedUserId && previousAssignedUserId !== assignedUserId) {
+      io.to(userTenantRoom(envelope.tenantId, previousAssignedUserId)).emit(
+        envelope.eventType,
+        envelope,
+      );
+    }
 
     const convId = extractConversationIdFromEnvelope(envelope);
     if (
@@ -346,13 +394,44 @@ export async function createRealtimeGateway(options: {
     }
   }
 
+  async function emitEnvelopeWithResolvedAssignee(envelope: RealtimeEventEnvelope): Promise<void> {
+    const payload = envelope.payload;
+    const convPayload =
+      typeof payload['conversation'] === 'object' &&
+      payload['conversation'] !== null &&
+      !Array.isArray(payload['conversation'])
+        ? (payload['conversation'] as Record<string, unknown>)
+        : null;
+    const hasExplicitAssignee =
+      typeof payload['assignedUserId'] === 'string' ||
+      typeof convPayload?.['assignedUserId'] === 'string';
+
+    let resolvedAssignedUserId: string | null = null;
+    if (!hasExplicitAssignee) {
+      const convId = extractConversationIdFromEnvelope(envelope);
+      if (convId && UUID_REGEX.test(convId)) {
+        const conv = await db
+          .withTenantContext(envelope.tenantId, (tx) =>
+            tx.conversation.findFirst({
+              where: { id: convId, tenantId: envelope.tenantId },
+              select: { assignedUserId: true },
+            }),
+          )
+          .catch(() => null);
+        resolvedAssignedUserId = conv?.assignedUserId ?? null;
+      }
+    }
+
+    emitEnvelope(envelope, resolvedAssignedUserId);
+  }
+
   const publisher: RealtimeEventPublisher = {
     async publishOutboxEvents(tenantId: string, events: OutboxEventRecord[]): Promise<void> {
       if (events.length === 0) {
         return;
       }
       for (const record of events) {
-        emitEnvelope(toRealtimeEnvelope(record));
+        await emitEnvelopeWithResolvedAssignee(toRealtimeEnvelope(record));
       }
       const ids = events.map((e) => e.id);
       await db.withTenantContext(tenantId, async (tx) => {

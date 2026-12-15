@@ -5,7 +5,7 @@ import type { AppLogger } from '../../common/logger/logger.js';
 import { createRequireAuthMiddleware } from '../../common/middleware/auth.middleware.js';
 import { createRequireTenantMiddleware } from '../../common/middleware/tenant.middleware.js';
 import {
-  requirePermission,
+  requireAnyPermission,
   requirePlatformAdmin,
 } from '../../common/middleware/rbac.middleware.js';
 import { requireCsrf } from '../../common/middleware/csrf.middleware.js';
@@ -56,14 +56,14 @@ export function createMetaRouter(
     '/embedded-signup/config',
     requireAuth,
     requireTenant,
-    requirePermission('tenants:manage'),
+    requireAnyPermission('tenants:manage', 'whatsapp:manage'),
     controller.getEmbeddedSignupConfig,
   );
   router.post(
     '/embedded-signup/session',
     requireAuth,
     requireTenant,
-    requirePermission('tenants:manage'),
+    requireAnyPermission('tenants:manage', 'whatsapp:manage'),
     requireCsrf,
     controller.createEmbeddedSignupSession,
   );
@@ -71,7 +71,7 @@ export function createMetaRouter(
     '/embedded-signup/callback',
     requireAuth,
     requireTenant,
-    requirePermission('tenants:manage'),
+    requireAnyPermission('tenants:manage', 'whatsapp:manage'),
     requireCsrf,
     validateBody(embeddedSignupCallbackSchema),
     controller.handleEmbeddedSignupCallback,
@@ -80,14 +80,14 @@ export function createMetaRouter(
     '/assets',
     requireAuth,
     requireTenant,
-    requirePermission('tenants:manage'),
+    requireAnyPermission('tenants:manage', 'whatsapp:manage'),
     controller.listConnectedAssets,
   );
   router.delete(
     '/assets/:wabaId',
     requireAuth,
     requireTenant,
-    requirePermission('tenants:manage'),
+    requireAnyPermission('tenants:manage', 'whatsapp:manage'),
     requireCsrf,
     validateParams(wabaIdParamSchema),
     controller.disconnectWaba,

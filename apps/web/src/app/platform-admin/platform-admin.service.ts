@@ -5,6 +5,8 @@ import { environment } from '../../environments/environment';
 import type {
   AddTenantOwnerRequest,
   AddTenantOwnerResponse,
+  CreateBusinessWorkspaceRequest,
+  CreateBusinessWorkspaceResponse,
   ListMembershipsQuery,
   ListTenantsQuery,
   PaginatedResponse,
@@ -113,6 +115,25 @@ export class PlatformAdminService {
         { body: { reason } },
       )
       .pipe(map((res) => res.data));
+  }
+
+  createBusinessWorkspace(
+    payload: CreateBusinessWorkspaceRequest,
+  ): Observable<CreateBusinessWorkspaceResponse> {
+    return this.http
+      .post<{ data: CreateBusinessWorkspaceResponse }>(`${this.baseUrl}/tenants`, payload)
+      .pipe(map((response) => response.data));
+  }
+
+  deleteBusinessWorkspace(
+    tenantId: string,
+    reason: string,
+  ): Observable<{ deleted: true; tenantId: string; businessName: string; slug: string }> {
+    return this.http
+      .delete<{
+        data: { deleted: true; tenantId: string; businessName: string; slug: string };
+      }>(`${this.baseUrl}/tenants/${tenantId}`, { body: { reason } })
+      .pipe(map((response) => response.data));
   }
 
   addTenantOwner(

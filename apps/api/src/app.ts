@@ -4,9 +4,10 @@ import cors from 'cors';
 import helmet from 'helmet';
 import type { DatabaseService, PrismaClient } from '@whatsapp-saas/database';
 import { APP_CONSTANTS } from '@whatsapp-saas/shared-config';
+import type { MediaStorageService } from '@whatsapp-saas/shared-utils';
 import { resolveTrustProxySetting, type ApiEnv } from './config/env.js';
 import type { AppLogger } from './common/logger/logger.js';
-import { DevMailAdapter, type MailAdapter } from './infrastructure/mail/mail.adapter.js';
+import { createMailAdapter, type MailAdapter } from './infrastructure/mail/mail.adapter.js';
 import { requestIdMiddleware } from './common/middleware/request-id.middleware.js';
 import { createApiRateLimiter } from './common/middleware/rate-limit.middleware.js';
 import { notFoundMiddleware } from './common/middleware/not-found.middleware.js';
@@ -33,6 +34,7 @@ export interface CreateAppOptions {
   outboundMessageDispatcher?: OutboundMessageDispatcher;
   campaignDispatchDispatcher?: CampaignDispatchDispatcher;
   realtimePublisher?: RealtimeEventPublisher;
+  mediaStorage?: MediaStorageService;
 }
 
 export function createApp({
@@ -50,6 +52,7 @@ export function createApp({
   outboundMessageDispatcher,
   campaignDispatchDispatcher,
   realtimePublisher,
+  mediaStorage,
 }: CreateAppOptions): Express {
   const app = express();
 
@@ -99,7 +102,7 @@ export function createApp({
   app.use(express.urlencoded({ extended: true, limit: env.BODY_LIMIT }));
   app.use(createApiRateLimiter(env.RATE_LIMIT_WINDOW_MS, env.RATE_LIMIT_MAX_REQUESTS));
 
-  const effectiveMailAdapter = mailAdapter ?? new DevMailAdapter(logger);
+  const effectiveMailAdapter = mailAdapter ?? createMailAdapter(env, logger);
   app.use(
     APP_CONSTANTS.API_PREFIX,
     createV1Router(
@@ -117,6 +120,7 @@ export function createApp({
       outboundMessageDispatcher,
       realtimePublisher,
       campaignDispatchDispatcher,
+      mediaStorage,
     ),
   );
 

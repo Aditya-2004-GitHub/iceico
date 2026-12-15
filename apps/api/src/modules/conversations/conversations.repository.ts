@@ -11,8 +11,9 @@ import type {
   CursorPaginatedResultDto,
   InboxMemberDto,
   MessageDto,
+  QuotedMessagePreviewDto,
 } from '@whatsapp-saas/shared-types';
-import { NotFoundError, ValidationError } from '../../common/errors/app-error.js';
+import { ForbiddenError, NotFoundError, ValidationError } from '../../common/errors/app-error.js';
 import { buildOutboxCreateInput, type OutboxEventRecord } from '../../realtime/realtime.events.js';
 import type {
   ListConversationMessagesQueryDto,
@@ -55,10 +56,79 @@ function toConversationDto(row: ConversationRow): ConversationDto {
   };
 }
 
+function extractQuotedTextPreview(
+  type: string,
+  templateName: string | null,
+  caption: string | null,
+  payloadJson: Prisma.JsonValue,
+): string | null {
+  if (type === 'TEMPLATE') {
+    return `[Template] ${templateName ?? 'Template message'}`;
+  }
+  if (caption && caption.trim().length > 0) {
+    return caption.trim().slice(0, 160);
+  }
+  const payload =
+    typeof payloadJson === 'object' && payloadJson !== null && !Array.isArray(payloadJson)
+      ? (payloadJson as Record<string, unknown>)
+      : {};
+  if (typeof payload['body'] === 'string' && payload['body'].trim().length > 0) {
+    return payload['body'].trim().slice(0, 160);
+  }
+  const textObj = payload['text'] as Record<string, unknown> | undefined;
+  if (textObj && typeof textObj['body'] === 'string' && textObj['body'].trim().length > 0) {
+    return textObj['body'].trim().slice(0, 160);
+  }
+  if (typeof payload['caption'] === 'string' && payload['caption'].trim().length > 0) {
+    return payload['caption'].trim().slice(0, 160);
+  }
+  return null;
+}
+
+function toQuotedMessagePreview(row: {
+  id: string;
+  metaMessageId: string | null;
+  direction: MessageDto['direction'];
+  type: MessageDto['type'];
+  caption: string | null;
+  templateName: string | null;
+  payloadJson: Prisma.JsonValue;
+  mediaAssetId: string | null;
+  contact: { name: string | null; phoneE164: string } | null;
+}): QuotedMessagePreviewDto {
+  const senderName =
+    row.direction === 'OUTBOUND'
+      ? 'You'
+      : row.contact?.name?.trim() || row.contact?.phoneE164 || 'Customer';
+  return {
+    id: row.id,
+    metaMessageId: row.metaMessageId,
+    direction: row.direction,
+    type: row.type,
+    senderName,
+    textPreview: extractQuotedTextPreview(row.type, row.templateName, row.caption, row.payloadJson),
+    mediaAssetId: row.mediaAssetId ?? null,
+    caption: row.caption ?? null,
+  };
+}
+
 function toMessageDto(
   row: Prisma.MessageGetPayload<{
     include: {
       contact: { select: { id: true; name: true; phoneE164: true } };
+      replyToMessage: {
+        select: {
+          id: true;
+          metaMessageId: true;
+          direction: true;
+          type: true;
+          caption: true;
+          templateName: true;
+          payloadJson: true;
+          mediaAssetId: true;
+          contact: { select: { name: true; phoneE164: true } };
+        };
+      };
     };
   }>,
 ): MessageDto {
@@ -83,6 +153,11 @@ function toMessageDto(
     templateId: row.templateId,
     templateName: row.templateName,
     templateLanguage: row.templateLanguage,
+    mediaAssetId: row.mediaAssetId ?? null,
+    caption: row.caption ?? null,
+    replyToMessageId: row.replyToMessageId ?? null,
+    replyToMetaMessageId: row.replyToMetaMessageId ?? null,
+    replyToMessage: row.replyToMessage ? toQuotedMessagePreview(row.replyToMessage) : null,
     metaMessageId: row.metaMessageId,
     idempotencyKey: row.idempotencyKey,
     failureCode: row.failureCode,
@@ -116,6 +191,7 @@ export class ConversationsRepository {
     tenantId: string,
     currentUserId: string,
     query: ListConversationsQueryDto,
+    canReadAll = true,
   ): Promise<CursorPaginatedResultDto<ConversationDto> & { unreadConversations: number }> {
     return this.db.withTenantContext(tenantId, async (tx) => {
       const where: Prisma.ConversationWhereInput = { tenantId };
@@ -128,16 +204,20 @@ export class ConversationsRepository {
         where.unreadCount = { gt: 0 };
       }
 
-      if (query.assignment === 'mine') {
+      if (!canReadAll) {
         where.assignedUserId = currentUserId;
-      } else if (query.assignment === 'unassigned') {
-        where.assignedUserId = null;
-      } else if (query.assignment === 'assigned') {
-        where.assignedUserId = { not: null };
-      }
+      } else {
+        if (query.assignment === 'mine') {
+          where.assignedUserId = currentUserId;
+        } else if (query.assignment === 'unassigned') {
+          where.assignedUserId = null;
+        } else if (query.assignment === 'assigned') {
+          where.assignedUserId = { not: null };
+        }
 
-      if (query.assignedUserId) {
-        where.assignedUserId = query.assignedUserId;
+        if (query.assignedUserId) {
+          where.assignedUserId = query.assignedUserId;
+        }
       }
 
       if (query.search) {
@@ -158,7 +238,11 @@ export class ConversationsRepository {
         ...(query.cursor ? { cursor: { id: query.cursor }, skip: 1 } : {}),
       });
       const unreadConversations = await tx.conversation.count({
-        where: { tenantId, unreadCount: { gt: 0 } },
+        where: {
+          tenantId,
+          unreadCount: { gt: 0 },
+          ...(!canReadAll ? { assignedUserId: currentUserId } : {}),
+        },
       });
 
       const hasMore = rows.length > query.limit;
@@ -195,7 +279,11 @@ export class ConversationsRepository {
     });
   }
 
-  async getConversationById(tenantId: string, conversationId: string): Promise<ConversationDto> {
+  async getConversationById(
+    tenantId: string,
+    conversationId: string,
+    access?: { currentUserId: string; canReadAll: boolean },
+  ): Promise<ConversationDto> {
     return this.db.withTenantContext(tenantId, async (tx) => {
       const row = await tx.conversation.findFirst({
         where: { id: conversationId, tenantId },
@@ -203,6 +291,9 @@ export class ConversationsRepository {
       });
       if (!row) {
         throw new NotFoundError('Conversation not found');
+      }
+      if (access && !access.canReadAll && row.assignedUserId !== access.currentUserId) {
+        throw new ForbiddenError('You do not have access to this conversation');
       }
       return toConversationDto(row);
     });
@@ -212,20 +303,37 @@ export class ConversationsRepository {
     tenantId: string,
     conversationId: string,
     query: ListConversationMessagesQueryDto,
+    access?: { currentUserId: string; canReadAll: boolean },
   ): Promise<CursorPaginatedResultDto<MessageDto>> {
     return this.db.withTenantContext(tenantId, async (tx) => {
       const exists = await tx.conversation.findFirst({
         where: { id: conversationId, tenantId },
-        select: { id: true },
+        select: { id: true, assignedUserId: true },
       });
       if (!exists) {
         throw new NotFoundError('Conversation not found');
+      }
+      if (access && !access.canReadAll && exists.assignedUserId !== access.currentUserId) {
+        throw new ForbiddenError('You do not have access to this conversation');
       }
 
       const rows = await tx.message.findMany({
         where: { tenantId, conversationId },
         include: {
           contact: { select: { id: true, name: true, phoneE164: true } },
+          replyToMessage: {
+            select: {
+              id: true,
+              metaMessageId: true,
+              direction: true,
+              type: true,
+              caption: true,
+              templateName: true,
+              payloadJson: true,
+              mediaAssetId: true,
+              contact: { select: { name: true, phoneE164: true } },
+            },
+          },
         },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: query.limit + 1,
@@ -301,6 +409,7 @@ export class ConversationsRepository {
         await tx.outboxEvent.create({
           data: buildOutboxCreateInput(tenantId, 'conversation.assigned', dto.id, {
             conversationId: dto.id,
+            previousAssignedUserId: existing.assignedUserId,
             assignedUserId: dto.assignedUserId,
             assignedUserName: dto.assignedUserName,
             assignedUserEmail: dto.assignedUserEmail,
@@ -325,14 +434,18 @@ export class ConversationsRepository {
     conversationId: string,
     nextStatus: ConversationStatusDto,
     ip?: string,
+    canReadAll = true,
   ): Promise<{ conversation: ConversationDto; outboxEvents: OutboxEventRecord[] }> {
     return this.db.withTenantAndUserContext(tenantId, actorUserId, async (tx) => {
       const existing = await tx.conversation.findFirst({
         where: { id: conversationId, tenantId },
-        select: { id: true, status: true },
+        select: { id: true, status: true, assignedUserId: true },
       });
       if (!existing) {
         throw new NotFoundError('Conversation not found');
+      }
+      if (!canReadAll && existing.assignedUserId !== actorUserId) {
+        throw new ForbiddenError('You do not have access to this conversation');
       }
 
       const isClosed = nextStatus === 'CLOSED' || nextStatus === 'RESOLVED';
@@ -387,6 +500,7 @@ export class ConversationsRepository {
   async markConversationRead(
     tenantId: string,
     conversationId: string,
+    access?: { currentUserId: string; canReadAll: boolean },
   ): Promise<{ conversation: ConversationDto; outboxEvents: OutboxEventRecord[] }> {
     return this.db.withTenantContext(tenantId, async (tx) => {
       const existing = await tx.conversation.findFirst({
@@ -395,6 +509,9 @@ export class ConversationsRepository {
       });
       if (!existing) {
         throw new NotFoundError('Conversation not found');
+      }
+      if (access && !access.canReadAll && existing.assignedUserId !== access.currentUserId) {
+        throw new ForbiddenError('You do not have access to this conversation');
       }
 
       if (existing.unreadCount === 0) {

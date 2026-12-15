@@ -203,7 +203,17 @@ export class AuthRepository {
         },
         include: {
           tenant: { select: { id: true, name: true, slug: true, status: true } },
-          role: { select: { id: true, name: true } },
+          role: {
+            select: {
+              id: true,
+              name: true,
+              permissions: {
+                select: {
+                  permission: { select: { key: true } },
+                },
+              },
+            },
+          },
         },
       });
 

@@ -538,6 +538,7 @@ describe('PostgreSQL Row-Level Security (RLS), Privileged Roles & Concurrency In
       { table_name: 'plans', privileges: 'SELECT' },
       { table_name: 'roles', privileges: 'SELECT' },
       { table_name: 'subscriptions', privileges: 'SELECT' },
+      { table_name: 'tenant_invitations', privileges: 'SELECT' },
       { table_name: 'tenant_memberships', privileges: 'DELETE,SELECT' },
       { table_name: 'usage_records', privileges: 'SELECT' },
     ]);

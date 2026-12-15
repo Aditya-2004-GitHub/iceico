@@ -136,7 +136,7 @@ export function parseTemplatePreview(
       if (headerFormat === 'TEXT' && text) {
         headerText = text;
         collectVariables(text);
-      } else if (headerFormat !== 'TEXT') {
+      } else if (headerFormat !== 'TEXT' && headerFormat !== 'IMAGE') {
         unsupportedButtonsOrMedia = true;
       }
     } else if (type === 'BODY' && text) {

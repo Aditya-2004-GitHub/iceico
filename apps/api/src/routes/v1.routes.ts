@@ -26,6 +26,9 @@ import { createMessagesRouter } from '../modules/messages/messages.routes.js';
 import { createConversationsRouter } from '../modules/conversations/conversations.routes.js';
 import type { CampaignDispatchDispatcher } from '../modules/campaigns/campaigns.dispatcher.js';
 import { createCampaignsRouter } from '../modules/campaigns/campaigns.routes.js';
+import type { MediaStorageService } from '@whatsapp-saas/shared-utils';
+import { createMediaRouter } from '../modules/media/media.routes.js';
+import { createTeamRouter } from '../modules/team/team.routes.js';
 import type { RealtimeEventPublisher } from '../realtime/realtime.events.js';
 
 export interface ReadinessChecker {
@@ -60,6 +63,7 @@ export function createV1Router(
   outboundMessageDispatcher?: OutboundMessageDispatcher,
   realtimePublisher?: RealtimeEventPublisher,
   campaignDispatchDispatcher?: CampaignDispatchDispatcher,
+  mediaStorage?: MediaStorageService,
 ): Router {
   const router = Router();
 
@@ -111,7 +115,15 @@ export function createV1Router(
   if (prisma && platformAdminDb) {
     router.use(
       '/platform-admin',
-      createPlatformAdminRouter(prisma, env, platformAdminDb, metaWebhookDispatcher, ingestDb),
+      createPlatformAdminRouter(
+        prisma,
+        env,
+        platformAdminDb,
+        metaWebhookDispatcher,
+        ingestDb,
+        db,
+        mailAdapter,
+      ),
     );
   }
   if (prisma && db) {
@@ -127,6 +139,10 @@ export function createV1Router(
       '/campaigns',
       createCampaignsRouter(prisma, env, db, campaignDispatchDispatcher, logger),
     );
+    router.use('/media', createMediaRouter(prisma, env, db, logger, mediaStorage));
+    if (mailAdapter) {
+      router.use('/team', createTeamRouter(prisma, env, db, mailAdapter));
+    }
     router.use(
       '/',
       createMessagesRouter(prisma, env, db, logger, outboundMessageDispatcher, realtimePublisher),

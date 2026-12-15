@@ -22,6 +22,33 @@ export function requirePermission(permissionKey: string) {
   };
 }
 
+export function requireAnyPermission(...permissionKeys: string[]) {
+  return (req: Request, _res: Response, next: NextFunction): void => {
+    if (!req.auth) {
+      next(new UnauthorizedError('Authentication required'));
+      return;
+    }
+
+    if (!req.tenant) {
+      next(new ForbiddenError('Tenant context required', 'TENANT_CONTEXT_REQUIRED'));
+      return;
+    }
+
+    const allowed = permissionKeys.some((key) => req.tenant!.permissions.has(key));
+    if (!allowed) {
+      next(
+        new ForbiddenError(
+          `Missing required permission: ${permissionKeys.join(' or ')}`,
+          'FORBIDDEN',
+        ),
+      );
+      return;
+    }
+
+    next();
+  };
+}
+
 export function requirePlatformAdmin(req: Request, _res: Response, next: NextFunction): void {
   if (!req.auth) {
     next(new UnauthorizedError('Authentication required'));

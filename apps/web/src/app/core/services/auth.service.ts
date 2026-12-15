@@ -18,6 +18,8 @@ export interface AuthUser {
   status: string;
   isPlatformAdmin: boolean;
   activeTenantId?: string | null;
+  activeTenantRoleName?: string | null;
+  activeTenantPermissions?: string[];
   memberships?: TenantMembershipSummary[];
 }
 
@@ -50,6 +52,38 @@ export class AuthService {
 
   readonly user = signal<AuthUser | null>(null);
   readonly loaded = signal<boolean>(false);
+
+  hasPermission(permissionKey: string): boolean {
+    const perms = this.user()?.activeTenantPermissions;
+    if (!perms) return false;
+    return perms.includes(permissionKey);
+  }
+
+  hasAnyPermission(...permissionKeys: string[]): boolean {
+    const perms = this.user()?.activeTenantPermissions;
+    if (!perms) return false;
+    return permissionKeys.some((key) => perms.includes(key));
+  }
+
+  defaultRoute(): string {
+    const current = this.user();
+    if (current?.isPlatformAdmin && !current.activeTenantId) {
+      return '/platform-admin';
+    }
+    if (this.hasAnyPermission('campaigns:read', 'contacts:browse', 'tenants:manage')) {
+      return '/dashboard';
+    }
+    if (this.hasAnyPermission('inbox:read_assigned', 'inbox:read_all')) {
+      return '/inbox';
+    }
+    if (this.hasPermission('team:read')) {
+      return '/settings/team';
+    }
+    if (current?.isPlatformAdmin) {
+      return '/platform-admin';
+    }
+    return '/error';
+  }
 
   getCurrentCsrfToken(): string | null {
     return readCsrfCookie() ?? this.fallbackCsrfToken;

@@ -264,6 +264,55 @@ describe('Phase 8: Core WhatsApp Messaging Engine Integration', () => {
     expect(okTplRes.status).toBe(202);
     expect(okTplRes.body.data.message.type).toBe('TEMPLATE');
 
+    // 3b. IMAGE-header template requires headerMediaAssetId and persists mediaAssetId
+    const imgHeaderTpl = await adminDb.client.messageTemplate.create({
+      data: {
+        tenantId: tenantA.tenantId,
+        wabaId: wabaA.id,
+        metaTemplateId: `tpl-img-${suffix}`,
+        name: `img_single_${suffix}`,
+        language: 'en',
+        category: 'UTILITY',
+        status: 'APPROVED',
+        componentsJson: [
+          { type: 'HEADER', format: 'IMAGE' },
+          { type: 'BODY', text: 'Hello!' },
+        ],
+      },
+    });
+    const missingImgHdrRes = await request(app)
+      .post('/api/v1/messages/template')
+      .set('Cookie', toCookieHeader(tenantA.cookies))
+      .set('X-CSRF-Token', tenantA.cookies['wa_csrf']!)
+      .send({ contactId: contactAId, templateId: imgHeaderTpl.id });
+    expect(missingImgHdrRes.status).toBe(422);
+
+    const headerAsset = await adminDb.client.mediaAsset.create({
+      data: {
+        tenantId: tenantA.tenantId,
+        mediaType: 'IMAGE',
+        origin: 'USER_UPLOAD',
+        mimeType: 'image/png',
+        originalFilename: 'single-hdr.png',
+        storageKey: `tenants/${tenantA.tenantId}/single-hdr-${suffix}.png`,
+        fileSize: 64,
+        checksumSha256: `sha-single-${suffix}`,
+        processingStatus: 'READY',
+        scanStatus: 'SKIPPED',
+      },
+    });
+    const okImgHdrRes = await request(app)
+      .post('/api/v1/messages/template')
+      .set('Cookie', toCookieHeader(tenantA.cookies))
+      .set('X-CSRF-Token', tenantA.cookies['wa_csrf']!)
+      .send({
+        contactId: contactAId,
+        templateId: imgHeaderTpl.id,
+        headerMediaAssetId: headerAsset.id,
+      });
+    expect(okImgHdrRes.status).toBe(202);
+    expect(okImgHdrRes.body.data.message.mediaAssetId).toBe(headerAsset.id);
+
     // 4. Cross-tenant contact & phone & message access denied
     const crossContact = await request(app)
       .post('/api/v1/messages/text')

@@ -10,7 +10,7 @@ import {
   WebhookEventStatus,
 } from '@whatsapp-saas/database';
 import { QUEUE_NAMES } from '@whatsapp-saas/shared-config';
-import type { MetaWebhookJobPayload } from '@whatsapp-saas/shared-types';
+import type { InboundMediaJobPayload, MetaWebhookJobPayload } from '@whatsapp-saas/shared-types';
 import type { WorkerLogger } from '../logger.js';
 import {
   buildWorkerMessagePreview,
@@ -234,11 +234,67 @@ async function applyStatusWebhook(
   }
 }
 
+export interface InboundMediaQueueDispatcher {
+  enqueue: (payload: InboundMediaJobPayload, options?: { jobId?: string }) => Promise<void>;
+}
+
+const INBOUND_MEDIA_TYPES = new Set<MessageType>([
+  MessageType.IMAGE,
+  MessageType.DOCUMENT,
+  MessageType.VIDEO,
+]);
+
+function extractInboundMediaEnvelope(
+  msgType: MessageType,
+  msg: Record<string, unknown>,
+): {
+  metaMediaId: string | null;
+  caption: string | null;
+  mimeType: string | null;
+  sha256: string | null;
+  filename: string | null;
+} {
+  if (!INBOUND_MEDIA_TYPES.has(msgType)) {
+    return { metaMediaId: null, caption: null, mimeType: null, sha256: null, filename: null };
+  }
+  const key = msgType.toLowerCase();
+  const mediaObj =
+    typeof msg[key] === 'object' && msg[key] !== null && !Array.isArray(msg[key])
+      ? (msg[key] as Record<string, unknown>)
+      : null;
+  if (!mediaObj) {
+    return { metaMediaId: null, caption: null, mimeType: null, sha256: null, filename: null };
+  }
+  const metaMediaId =
+    typeof mediaObj['id'] === 'string' && mediaObj['id'].trim().length > 0
+      ? mediaObj['id'].trim()
+      : null;
+  const rawCaption = typeof mediaObj['caption'] === 'string' ? mediaObj['caption'].trim() : '';
+  const caption = rawCaption.length > 0 ? rawCaption.slice(0, 1024) : null;
+  const mimeType =
+    typeof mediaObj['mime_type'] === 'string' && mediaObj['mime_type'].trim().length > 0
+      ? mediaObj['mime_type'].trim()
+      : null;
+  const sha256 =
+    typeof mediaObj['sha256'] === 'string' && mediaObj['sha256'].trim().length > 0
+      ? mediaObj['sha256'].trim()
+      : null;
+  const filename =
+    msgType === MessageType.DOCUMENT &&
+    typeof mediaObj['filename'] === 'string' &&
+    mediaObj['filename'].trim().length > 0
+      ? mediaObj['filename'].trim()
+      : null;
+  return { metaMediaId, caption, mimeType, sha256, filename };
+}
+
 async function applyInboundMessageWebhook(
   db: DatabaseService,
   tenantId: string,
   payload: Record<string, unknown>,
+  logger: WorkerLogger,
   realtimePublisher?: WorkerRealtimePublisher,
+  mediaDispatcher?: InboundMediaQueueDispatcher,
 ): Promise<void> {
   const msg = payload['message'] as Record<string, unknown>;
   const metaMessageId = typeof msg['id'] === 'string' ? msg['id'].trim() : '';
@@ -254,19 +310,25 @@ async function applyInboundMessageWebhook(
   const msgType = mapInboundMessageType(typeof msg['type'] === 'string' ? msg['type'] : 'unknown');
   const receivedAt = parseMetaTimestamp(msg['timestamp']);
   const textObj = msg['text'] as Record<string, unknown> | undefined;
-  const preview = buildWorkerMessagePreview(
-    msgType,
-    typeof textObj?.['body'] === 'string' ? textObj['body'] : '',
-  );
+  const mediaMeta = extractInboundMediaEnvelope(msgType, msg);
+  const previewSource =
+    msgType === MessageType.TEXT
+      ? typeof textObj?.['body'] === 'string'
+        ? textObj['body']
+        : ''
+      : (mediaMeta.caption ?? '');
+  const preview = buildWorkerMessagePreview(msgType, previewSource);
 
-  const outboxEvents = await runWithWorkerTenantContext(db, tenantId, async (tx) => {
+  const txResult = await runWithWorkerTenantContext(db, tenantId, async (tx) => {
     const events: WorkerOutboxRecord[] = [];
+    let mediaOutboxId: string | null = null;
+    let mediaMessageId: string | null = null;
     const existingMsg = await tx.message.findFirst({
       where: { metaMessageId, tenantId },
       select: { id: true },
     });
     if (existingMsg) {
-      return events;
+      return { events, mediaOutboxId, mediaMessageId };
     }
 
     const phone = await tx.phoneNumber.findFirst({
@@ -274,7 +336,7 @@ async function applyInboundMessageWebhook(
       select: { id: true, wabaId: true, displayPhoneNumber: true },
     });
     if (!phone) {
-      return events;
+      return { events, mediaOutboxId, mediaMessageId };
     }
 
     let contact = await tx.contact.findFirst({
@@ -336,6 +398,74 @@ async function applyInboundMessageWebhook(
       select: { id: true },
     });
 
+    const rawContext =
+      typeof msg['context'] === 'object' &&
+      msg['context'] !== null &&
+      !Array.isArray(msg['context'])
+        ? (msg['context'] as Record<string, unknown>)
+        : null;
+    const replyToMetaMessageId =
+      rawContext && typeof rawContext['id'] === 'string' && rawContext['id'].trim().length > 0
+        ? rawContext['id'].trim().slice(0, 128)
+        : null;
+
+    const referencedMessage = replyToMetaMessageId
+      ? await tx.message.findFirst({
+          where: {
+            tenantId,
+            conversationId: conversation.id,
+            metaMessageId: replyToMetaMessageId,
+          },
+          select: {
+            id: true,
+            metaMessageId: true,
+            direction: true,
+            type: true,
+            caption: true,
+            templateName: true,
+            payloadJson: true,
+            mediaAssetId: true,
+            contact: { select: { name: true, phoneE164: true } },
+          },
+        })
+      : null;
+
+    const quotedPreview = referencedMessage
+      ? (() => {
+          const refPayload =
+            typeof referencedMessage.payloadJson === 'object' &&
+            referencedMessage.payloadJson !== null &&
+            !Array.isArray(referencedMessage.payloadJson)
+              ? (referencedMessage.payloadJson as Record<string, unknown>)
+              : {};
+          const refTextObj = refPayload['text'] as Record<string, unknown> | undefined;
+          const textPreview =
+            referencedMessage.type === MessageType.TEMPLATE
+              ? `[Template] ${referencedMessage.templateName ?? 'Template message'}`
+              : referencedMessage.caption?.trim() ||
+                (typeof refPayload['body'] === 'string' ? refPayload['body'].trim() : null) ||
+                (refTextObj && typeof refTextObj['body'] === 'string'
+                  ? refTextObj['body'].trim()
+                  : null) ||
+                (typeof refPayload['caption'] === 'string' ? refPayload['caption'].trim() : null);
+          return {
+            id: referencedMessage.id,
+            metaMessageId: referencedMessage.metaMessageId,
+            direction: referencedMessage.direction,
+            type: referencedMessage.type,
+            senderName:
+              referencedMessage.direction === MessageDirection.OUTBOUND
+                ? 'You'
+                : referencedMessage.contact?.name?.trim() ||
+                  referencedMessage.contact?.phoneE164 ||
+                  'Customer',
+            textPreview: textPreview ? textPreview.slice(0, 160) : null,
+            mediaAssetId: referencedMessage.mediaAssetId ?? null,
+            caption: referencedMessage.caption ?? null,
+          };
+        })()
+      : null;
+
     try {
       const created = await tx.message.create({
         data: {
@@ -348,6 +478,9 @@ async function applyInboundMessageWebhook(
           type: msgType,
           status: MessageStatus.DELIVERED,
           purpose: 'whatsapp_inbound',
+          caption: mediaMeta.caption,
+          replyToMessageId: referencedMessage?.id ?? null,
+          replyToMetaMessageId,
           metaMessageId,
           payloadJson: msg as Prisma.InputJsonValue,
           deliveredAt: receivedAt,
@@ -422,6 +555,11 @@ async function applyInboundMessageWebhook(
         templateId: created.templateId,
         templateName: created.templateName,
         templateLanguage: created.templateLanguage,
+        mediaAssetId: created.mediaAssetId,
+        caption: created.caption,
+        replyToMessageId: created.replyToMessageId,
+        replyToMetaMessageId: created.replyToMetaMessageId,
+        replyToMessage: quotedPreview,
         metaMessageId: created.metaMessageId,
         idempotencyKey: created.idempotencyKey,
         failureCode: created.failureCode,
@@ -466,18 +604,58 @@ async function applyInboundMessageWebhook(
           }),
         }),
       );
+
+      if (INBOUND_MEDIA_TYPES.has(msgType) && mediaMeta.metaMediaId) {
+        const mediaRequested = await tx.outboxEvent.create({
+          data: {
+            tenantId,
+            eventType: 'media.inbound.requested',
+            aggregateId: created.id,
+            payloadJson: {
+              tenantId,
+              messageId: created.id,
+            } as Prisma.InputJsonValue,
+          },
+        });
+        mediaOutboxId = mediaRequested.id;
+        mediaMessageId = created.id;
+      }
     } catch (err) {
       if (isUniqueConstraintError(err)) {
-        return events;
+        return { events: [], mediaOutboxId: null, mediaMessageId: null };
       }
       throw err;
     }
 
-    return events;
+    return { events, mediaOutboxId, mediaMessageId };
   });
 
-  if (realtimePublisher && outboxEvents.length > 0) {
-    await realtimePublisher.publishOutboxEvents(tenantId, outboxEvents);
+  if (realtimePublisher && txResult.events.length > 0) {
+    await realtimePublisher.publishOutboxEvents(tenantId, txResult.events);
+  }
+
+  if (txResult.mediaOutboxId && txResult.mediaMessageId && mediaDispatcher) {
+    try {
+      await mediaDispatcher.enqueue(
+        { tenantId, messageId: txResult.mediaMessageId },
+        { jobId: `inbound-media-${txResult.mediaMessageId}` },
+      );
+      await runWithWorkerTenantContext(db, tenantId, (tx) =>
+        tx.outboxEvent.updateMany({
+          where: { id: txResult.mediaOutboxId!, tenantId, publishedAt: null },
+          data: { publishedAt: new Date() },
+        }),
+      );
+    } catch (dispatchErr) {
+      logger.warn(
+        {
+          tenantId,
+          messageId: txResult.mediaMessageId,
+          errName: dispatchErr instanceof Error ? dispatchErr.name : 'UnknownError',
+        },
+        'Inbound media message persisted; BullMQ dispatch failed and awaits outbox recovery',
+      );
+    }
   }
 }
 
@@ -503,6 +681,7 @@ export async function processMetaWebhookJob(
     maxAttempts?: number;
     hooks?: MetaWebhookProcessorHooks;
     realtimePublisher?: WorkerRealtimePublisher;
+    mediaDispatcher?: InboundMediaQueueDispatcher;
   },
 ): Promise<{ outcome: MetaWebhookProcessOutcome }> {
   const maxAttempts = options?.maxAttempts ?? 5;
@@ -577,7 +756,14 @@ export async function processMetaWebhookJob(
     let outcome: MetaWebhookProcessOutcome = 'processed_other';
 
     if (kind === 'message') {
-      await applyInboundMessageWebhook(db, jobData.tenantId, payload, options?.realtimePublisher);
+      await applyInboundMessageWebhook(
+        db,
+        jobData.tenantId,
+        payload,
+        logger,
+        options?.realtimePublisher,
+        options?.mediaDispatcher,
+      );
       await options?.hooks?.onMessage?.(claimed.id, jobData.tenantId);
       outcome = 'processed_message';
     } else if (kind === 'status') {
@@ -649,12 +835,17 @@ export function registerMetaWebhookWorker(
   concurrency: number,
   logger: WorkerLogger,
   realtimePublisher?: WorkerRealtimePublisher,
+  mediaDispatcher?: InboundMediaQueueDispatcher,
 ): Worker<MetaWebhookJobPayload> {
   const worker = new Worker<MetaWebhookJobPayload>(
     QUEUE_NAMES.META_WEBHOOK_EVENTS,
     async (job) => {
       const maxAttempts = typeof job.opts.attempts === 'number' ? job.opts.attempts : 5;
-      await processMetaWebhookJob(db, job.data, logger, { maxAttempts, realtimePublisher });
+      await processMetaWebhookJob(db, job.data, logger, {
+        maxAttempts,
+        realtimePublisher,
+        mediaDispatcher,
+      });
     },
     {
       connection,

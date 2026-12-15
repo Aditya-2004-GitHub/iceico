@@ -430,6 +430,50 @@ describe('Phase 9: Shared Inbox & Socket.IO Realtime Integration', () => {
         .set('Cookie', tenantA.cookieHeader);
       expect(msgsRes.status).toBe(200);
       expect(msgsRes.body.data.items).toHaveLength(2);
+      expect(msgsRes.body.data.items[0].mediaAssetId).toBeNull();
+      expect(msgsRes.body.data.items[0].caption).toBeNull();
+
+      // Verify mediaAssetId and caption are preserved on conversation messages
+      const mediaAsset = await adminDb.client.mediaAsset.create({
+        data: {
+          tenantId: tenantA.tenant.id,
+          origin: 'META_INBOUND',
+          mediaType: 'IMAGE',
+          mimeType: 'image/jpeg',
+          originalFilename: 'photo.jpg',
+          storageKey: `tenants/${tenantA.tenant.id}/media/2026/12/conv-test-${suffix}.jpg`,
+          fileSize: 123,
+          checksumSha256: 'a'.repeat(64),
+          processingStatus: 'READY',
+          scanStatus: 'SKIPPED',
+        },
+      });
+      await adminDb.client.message.create({
+        data: {
+          tenantId: tenantA.tenant.id,
+          conversationId: conv1.id,
+          wabaId: wabaA.id,
+          phoneNumberId: phoneA.id,
+          contactId: contact1.id,
+          direction: 'INBOUND',
+          type: 'IMAGE',
+          status: 'DELIVERED',
+          purpose: 'whatsapp_inbound',
+          mediaAssetId: mediaAsset.id,
+          caption: 'Attached photo caption',
+          payloadJson: { image: { id: 'meta_img_conv', mime_type: 'image/jpeg' } },
+        },
+      });
+
+      const msgsWithMediaRes = await request(app)
+        .get(`/api/v1/conversations/${conv1.id}/messages`)
+        .set('Cookie', tenantA.cookieHeader);
+      expect(msgsWithMediaRes.status).toBe(200);
+      expect(msgsWithMediaRes.body.data.items).toHaveLength(3);
+      const mediaItem = msgsWithMediaRes.body.data.items[2];
+      expect(mediaItem.mediaAssetId).toBe(mediaAsset.id);
+      expect(mediaItem.caption).toBe('Attached photo caption');
+      expect(mediaItem.payload?.storageKey).toBeUndefined();
 
       // 6. OutboxEvent recovery after simulated Redis failure / worker crash
       const socketAForRecovery = await connectSocket(`wa_access=${tenantA.accessCookie}`);

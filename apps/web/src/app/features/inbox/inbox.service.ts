@@ -1,4 +1,4 @@
-import { HttpClient, HttpParams } from '@angular/common/http';
+import { HttpClient, type HttpEvent, HttpParams } from '@angular/common/http';
 import { inject, Injectable } from '@angular/core';
 import { map, Observable } from 'rxjs';
 import type {
@@ -23,6 +23,19 @@ export interface ListConversationsParams {
   unreadOnly?: boolean;
   cursor?: string | null;
   limit?: number;
+}
+
+export interface InboxMediaAssetDto {
+  id: string;
+  mediaType: 'IMAGE' | 'DOCUMENT' | 'VIDEO';
+  origin: 'USER_UPLOAD' | 'META_INBOUND';
+  mimeType: string;
+  originalFilename: string | null;
+  fileSize: number;
+  checksumSha256: string;
+  processingStatus: 'PENDING' | 'READY' | 'FAILED';
+  scanStatus: 'PENDING' | 'CLEAN' | 'INFECTED' | 'SKIPPED';
+  createdAt: string;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -113,6 +126,7 @@ export class InboxService {
     phoneNumberId: string;
     body: string;
     purpose?: string;
+    replyToMessageId?: string;
     idempotencyKey?: string;
   }): Observable<{ message: MessageDto; idempotent: boolean; dispatched: boolean }> {
     return this.http
@@ -127,8 +141,11 @@ export class InboxService {
     contactId: string;
     phoneNumberId: string;
     templateId: string;
+    headerMediaAssetId?: string;
+    carouselCardMediaAssetIds?: string[];
     components?: Array<Record<string, unknown>>;
     purpose?: string;
+    replyToMessageId?: string;
     idempotencyKey?: string;
   }): Observable<{ message: MessageDto; idempotent: boolean; dispatched: boolean }> {
     return this.http
@@ -146,5 +163,53 @@ export class InboxService {
         { params: { status: 'APPROVED', limit: '100' } },
       )
       .pipe(map((r) => r.data.items));
+  }
+
+  uploadMediaWithProgress(
+    file: File,
+    mediaType: 'IMAGE' | 'DOCUMENT' | 'VIDEO',
+  ): Observable<HttpEvent<ApiSuccessEnvelope<{ mediaAsset: InboxMediaAssetDto }>>> {
+    const formData = new FormData();
+    formData.append('mediaType', mediaType);
+    formData.append('file', file, file.name);
+    return this.http.post<ApiSuccessEnvelope<{ mediaAsset: InboxMediaAssetDto }>>(
+      `${environment.apiBaseUrl}/media/upload`,
+      formData,
+      {
+        reportProgress: true,
+        observe: 'events',
+      },
+    );
+  }
+
+  sendMedia(payload: {
+    contactId: string;
+    phoneNumberId?: string;
+    mediaAssetId: string;
+    caption?: string;
+    purpose?: 'whatsapp_marketing' | 'whatsapp_transactional' | 'whatsapp_utility';
+    replyToMessageId?: string;
+    idempotencyKey?: string;
+  }): Observable<{ message: MessageDto; idempotent: boolean; dispatched: boolean }> {
+    return this.http
+      .post<ApiSuccessEnvelope<{ message: MessageDto; idempotent: boolean; dispatched: boolean }>>(
+        `${environment.apiBaseUrl}/messages/media`,
+        payload,
+      )
+      .pipe(map((r) => r.data));
+  }
+
+  getMediaMetadata(mediaId: string): Observable<InboxMediaAssetDto> {
+    return this.http
+      .get<ApiSuccessEnvelope<{ mediaAsset: InboxMediaAssetDto }>>(
+        `${environment.apiBaseUrl}/media/${encodeURIComponent(mediaId)}`,
+      )
+      .pipe(map((r) => r.data.mediaAsset));
+  }
+
+  getMediaContentBlob(mediaId: string): Observable<Blob> {
+    return this.http.get(`${environment.apiBaseUrl}/media/${encodeURIComponent(mediaId)}/content`, {
+      responseType: 'blob',
+    });
   }
 }

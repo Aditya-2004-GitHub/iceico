@@ -40,10 +40,28 @@ export async function runSeed(prisma: PrismaClient): Promise<void> {
     const permissionDefs = [
       { key: 'platform:admin', description: 'Manage platform tenants, plans, and diagnostics' },
       { key: 'tenants:manage', description: 'Manage tenant workspace settings and billing' },
-      { key: 'contacts:read', description: 'View tenant contacts and groups' },
+      { key: 'team:read', description: 'View tenant team members and invitations' },
+      {
+        key: 'team:manage',
+        description: 'Invite team members, change roles, and manage membership access',
+      },
+      {
+        key: 'whatsapp:manage',
+        description: 'Manage WhatsApp Business Accounts and phone numbers',
+      },
+      { key: 'contacts:read', description: 'View permitted tenant contacts' },
+      { key: 'contacts:browse', description: 'Browse all tenant contacts and groups' },
       { key: 'contacts:write', description: 'Create, update, and import tenant contacts' },
+      {
+        key: 'inbox:read_assigned',
+        description: 'View conversations assigned to the current user',
+      },
+      { key: 'inbox:read_all', description: 'View all tenant conversations in Shared Inbox' },
+      { key: 'inbox:assign', description: 'Assign or reassign conversations to team members' },
+      { key: 'inbox:manage_status', description: 'Close or reopen permitted conversations' },
       { key: 'messages:send', description: 'Send WhatsApp messages and templates' },
       { key: 'templates:read', description: 'View synced WhatsApp message templates' },
+      { key: 'templates:manage', description: 'Sync and manage WhatsApp message templates' },
       { key: 'campaigns:read', description: 'View tenant campaigns, recipients, and statistics' },
       { key: 'campaigns:write', description: 'Create, update, and delete draft campaigns' },
     ];
@@ -68,9 +86,18 @@ export async function runSeed(prisma: PrismaClient): Promise<void> {
           data: { tenantId: null, name, isSystem: true },
         }));
 
-      for (const key of permKeys) {
-        const permissionId = permissions.get(key);
-        if (!permissionId) continue;
+      const desiredPermIds = permKeys
+        .map((key) => permissions.get(key))
+        .filter((id): id is string => Boolean(id));
+
+      await tx.rolePermission.deleteMany({
+        where: {
+          roleId: role.id,
+          permissionId: { notIn: desiredPermIds },
+        },
+      });
+
+      for (const permissionId of desiredPermIds) {
         await tx.rolePermission.upsert({
           where: { roleId_permissionId: { roleId: role.id, permissionId } },
           update: {},
@@ -82,14 +109,56 @@ export async function runSeed(prisma: PrismaClient): Promise<void> {
 
     const ownerRole = await ensureSystemRole('Tenant Owner', [
       'tenants:manage',
+      'team:read',
+      'team:manage',
+      'whatsapp:manage',
       'contacts:read',
+      'contacts:browse',
       'contacts:write',
+      'inbox:read_assigned',
+      'inbox:read_all',
+      'inbox:assign',
+      'inbox:manage_status',
       'messages:send',
       'templates:read',
+      'templates:manage',
       'campaigns:read',
       'campaigns:write',
     ]);
-    await ensureSystemRole('Agent', ['contacts:read', 'messages:send', 'templates:read']);
+    await ensureSystemRole('Tenant Admin', [
+      'team:read',
+      'team:manage',
+      'whatsapp:manage',
+      'contacts:read',
+      'contacts:browse',
+      'contacts:write',
+      'inbox:read_assigned',
+      'inbox:read_all',
+      'inbox:assign',
+      'inbox:manage_status',
+      'messages:send',
+      'templates:read',
+      'templates:manage',
+      'campaigns:read',
+      'campaigns:write',
+    ]);
+    await ensureSystemRole('Manager', [
+      'team:read',
+      'contacts:read',
+      'contacts:browse',
+      'inbox:read_assigned',
+      'inbox:read_all',
+      'inbox:assign',
+      'inbox:manage_status',
+      'messages:send',
+    ]);
+    await ensureSystemRole('Agent', [
+      'contacts:read',
+      'inbox:read_assigned',
+      'inbox:manage_status',
+      'messages:send',
+    ]);
+    await ensureSystemRole('Viewer', ['contacts:read', 'inbox:read_assigned']);
 
     await tx.user.upsert({
       where: { email: 'platform-admin@dev.local' },

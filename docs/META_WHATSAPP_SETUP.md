@@ -46,7 +46,7 @@ Because migration and coexistence eligibility depend on country, account type, a
 
 - **24-Hour Customer Service Window**: Free-form replies are permitted only when an active customer-initiated service window is open; outside the window, only approved WhatsApp templates may be sent.
 - **Consent & Opt-Out**: CRM phone numbers are not proof of marketing opt-in. `consent_records` and suppression status are enforced server-side in both API services and BullMQ workers.
-- **Media Handling**: Supported media types (image, video, document, audio) are validated, stored in private S3 storage, and uploaded/referenced via official Meta media APIs.
+- **Media Handling**: Supported outbound media types (`IMAGE`: JPEG/PNG up to 5 MB, `DOCUMENT`: PDF up to 100 MB, `VIDEO`: MP4/3GPP up to 16 MB) are validated, stored in private S3/MinIO storage, streamed directly to `POST /{PHONE_NUMBER_ID}/media` (`v27.0`), cached per `(tenantId, mediaAssetId, phoneNumberId)` in `MediaAssetMetaUpload` for 30 days, and sent via `POST /{PHONE_NUMBER_ID}/messages` with `{ id, caption?, filename? }`. Inbound `IMAGE`, `DOCUMENT`, and `VIDEO` webhooks schedule `media-processing` via durable `OutboxEvent`, retrieve fresh `GET /{MEDIA_ID}` metadata, stream authenticated HTTPS downloads from Meta CDN hosts, validate magic bytes/size/SHA-256 into private storage, and attach `MediaAsset` (`origin: META_INBOUND`). When `MEDIA_MALWARE_SCAN_ENABLED=true`, inbound and uploaded assets remain gated (`409 MEDIA_SCAN_PENDING` / `403 MEDIA_SCAN_REQUIRED`) until marked `CLEAN` by a scanner.
 - **Rate Limits & Error Mapping**: Do not hardcode Meta throughput tiers; configure per-phone-number pacing dynamically from account capability and map Meta error codes into retryable vs. permanent failures.
 
 ---

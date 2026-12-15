@@ -12,6 +12,7 @@ import { parseApiEnv } from './config/env.js';
 import { createLogger } from './common/logger/logger.js';
 import { createApp } from './app.js';
 import { checkRedisReadiness } from './infrastructure/redis.js';
+import { createMailAdapter } from './infrastructure/mail/mail.adapter.js';
 import {
   createBullMqWebhookDispatcher,
   MetaWebhookIngestionService,
@@ -80,6 +81,11 @@ async function bootstrap(): Promise<void> {
       realtimeGateway?.publisher.publishOutboxEvents(tenantId, events) ?? Promise.resolve(),
   };
 
+  const mailAdapter = createMailAdapter(env, logger);
+  if (env.MAIL_PROVIDER === 'smtp') {
+    await mailAdapter.verifyConnection?.();
+  }
+
   const app = createApp({
     env,
     logger,
@@ -88,6 +94,7 @@ async function bootstrap(): Promise<void> {
     authAuditDb,
     platformAdminDb,
     ingestDb,
+    mailAdapter,
     metaWebhookDispatcher: metaWebhookQueue?.dispatcher,
     outboundMessageDispatcher: outboundMessageQueue?.dispatcher,
     campaignDispatchDispatcher: campaignDispatchQueue?.dispatcher,

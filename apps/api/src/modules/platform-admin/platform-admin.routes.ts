@@ -14,12 +14,15 @@ import {
   type MetaWebhookQueueDispatcher,
 } from '../meta/meta.webhook-ingestor.js';
 import { buildSuccessResponse } from '../../common/utils/api-response.js';
+import type { MailAdapter } from '../../infrastructure/mail/mail.adapter.js';
 import { AppError } from '../../common/errors/app-error.js';
 import { PlatformAdminRepository } from './platform-admin.repository.js';
 import { PlatformAdminService } from './platform-admin.service.js';
 import { PlatformAdminController } from './platform-admin.controller.js';
 import {
   addTenantOwnerSchema,
+  createTenantSchema,
+  deleteTenantSchema,
   listMembershipsQuerySchema,
   listTenantsQuerySchema,
   membershipIdParamSchema,
@@ -36,10 +39,12 @@ export function createPlatformAdminRouter(
   platformAdminDb: DatabaseService,
   metaWebhookDispatcher?: MetaWebhookQueueDispatcher,
   ingestDb?: DatabaseService,
+  appDb?: DatabaseService,
+  mailAdapter?: MailAdapter,
 ): Router {
   const router = Router();
-  const repository = new PlatformAdminRepository(platformAdminDb);
-  const service = new PlatformAdminService(repository);
+  const repository = new PlatformAdminRepository(platformAdminDb, appDb);
+  const service = new PlatformAdminService(repository, mailAdapter);
   const controller = new PlatformAdminController(service);
   const requireAuth = createRequireAuthMiddleware(authPrisma, env);
 
@@ -47,6 +52,14 @@ export function createPlatformAdminRouter(
 
   router.get('/overview', controller.getOverview);
   router.get('/tenants', validateQuery(listTenantsQuerySchema), controller.listTenants);
+  router.post('/tenants', requireCsrf, validateBody(createTenantSchema), controller.createTenant);
+  router.delete(
+    '/tenants/:tenantId',
+    requireCsrf,
+    validateParams(tenantIdParamSchema),
+    validateBody(deleteTenantSchema),
+    controller.deleteTenant,
+  );
   router.get(
     '/tenants/:tenantId',
     validateParams(tenantIdParamSchema),

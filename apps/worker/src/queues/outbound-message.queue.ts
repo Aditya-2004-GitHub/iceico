@@ -4,6 +4,9 @@ import {
   CampaignStatus,
   ConsentStatus,
   type DatabaseService,
+  MediaProcessingStatus,
+  MediaScanStatus,
+  MediaType,
   MessageStatus,
   MessageType,
 } from '@whatsapp-saas/database';
@@ -26,9 +29,11 @@ import { runWithWorkerTenantContext } from './bootstrap.queue.js';
 import { syncCampaignRecipientFromMessageOutcome } from './campaign-recipient-sync.js';
 import {
   decryptWorkerMetaCredential,
+  type OutboundMediaMessageType,
   WorkerMetaSendError,
   type WorkerMetaSender,
 } from '../meta/meta-sender.js';
+import type { MediaStorageService } from '../media/media-storage.service.js';
 
 export type OutboundProcessOutcome =
   'sent' | 'cancelled_consent' | 'cancelled_campaign' | 'skipped_idempotent';
@@ -52,6 +57,14 @@ export interface OutboundWorkerConfig {
   testAccessToken?: string;
   testWabaId?: string;
   maxAttempts?: number;
+  mediaStorage?: MediaStorageService;
+}
+
+const MEDIA_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const MEDIA_CACHE_SAFETY_BUFFER_MS = 5 * 60 * 1000;
+
+function isOutboundMediaMessageType(type: MessageType): type is OutboundMediaMessageType {
+  return type === MessageType.IMAGE || type === MessageType.DOCUMENT || type === MessageType.VIDEO;
 }
 
 function sanitizeFailureMessage(raw: string): string {
@@ -411,27 +424,372 @@ export async function processOutboundMessageJob(
 
   const recipientDigits = claimed.contact.phoneE164.replace(/^\+/, '');
 
+  async function resolveOrUploadMetaMediaId(params: {
+    mediaAssetId: string;
+    senderPhone: { id: string; metaPhoneNumberId: string };
+    accessToken: string;
+    messageId: string;
+    requiredMediaType?: MediaType;
+  }): Promise<{
+    metaMediaId: string;
+    asset: {
+      id: string;
+      mediaType: MediaType;
+      mimeType: string;
+      originalFilename: string | null;
+      storageKey: string;
+      fileSize: number;
+    };
+  }> {
+    if (!sender.uploadMedia) {
+      throw new WorkerMetaSendError(
+        'META_MEDIA_SENDER_UNSUPPORTED',
+        'Worker Meta sender does not support media upload',
+        'PERMANENT',
+      );
+    }
+
+    const mediaContext = await runWithWorkerTenantContext(db, jobData.tenantId, async (tx) => {
+      const asset = await tx.mediaAsset.findFirst({
+        where: {
+          id: params.mediaAssetId,
+          tenantId: jobData.tenantId,
+          deletedAt: null,
+        },
+        select: {
+          id: true,
+          mediaType: true,
+          mimeType: true,
+          originalFilename: true,
+          storageKey: true,
+          fileSize: true,
+          processingStatus: true,
+          scanStatus: true,
+        },
+      });
+      if (
+        !asset ||
+        asset.processingStatus !== MediaProcessingStatus.READY ||
+        asset.scanStatus === MediaScanStatus.INFECTED
+      ) {
+        return { asset: null, cachedUpload: null };
+      }
+      const cachedUpload = await tx.mediaAssetMetaUpload.findUnique({
+        where: {
+          tenantId_mediaAssetId_phoneNumberId: {
+            tenantId: jobData.tenantId,
+            mediaAssetId: asset.id,
+            phoneNumberId: params.senderPhone.id,
+          },
+        },
+        select: { metaMediaId: true, expiresAt: true },
+      });
+      return { asset, cachedUpload };
+    });
+
+    if (!mediaContext.asset) {
+      throw new WorkerMetaSendError(
+        'MEDIA_ASSET_UNAVAILABLE',
+        'Media asset is missing, deleted, or not ready for sending',
+        'PERMANENT',
+      );
+    }
+
+    const asset = mediaContext.asset;
+    if (params.requiredMediaType && asset.mediaType !== params.requiredMediaType) {
+      throw new WorkerMetaSendError(
+        'INVALID_MEDIA_ASSET_TYPE',
+        `Media asset must be of type ${params.requiredMediaType}`,
+        'PERMANENT',
+      );
+    }
+
+    const cacheValid =
+      mediaContext.cachedUpload !== null &&
+      mediaContext.cachedUpload.expiresAt.getTime() > Date.now() + MEDIA_CACHE_SAFETY_BUFFER_MS;
+
+    if (cacheValid && mediaContext.cachedUpload) {
+      logger.info(
+        {
+          messageId: params.messageId,
+          tenantId: jobData.tenantId,
+          mediaAssetId: asset.id,
+          phoneNumberId: params.senderPhone.id,
+          mediaCacheHit: true,
+        },
+        'Reusing cached Meta media ID for outbound media message',
+      );
+      return { metaMediaId: mediaContext.cachedUpload.metaMediaId, asset };
+    }
+
+    if (!config.mediaStorage) {
+      throw new WorkerMetaSendError(
+        'MEDIA_STORAGE_UNAVAILABLE',
+        'Worker media storage service is not configured',
+        'PERMANENT',
+      );
+    }
+
+    let objectStreamResult;
+    try {
+      objectStreamResult = await config.mediaStorage.getObjectStream(asset.storageKey);
+    } catch (storageErr) {
+      const errName = storageErr instanceof Error ? storageErr.name : '';
+      if (errName === 'NoSuchKey' || errName === 'NotFound') {
+        throw new WorkerMetaSendError(
+          'MEDIA_OBJECT_NOT_FOUND',
+          'Media object not found in private storage',
+          'PERMANENT',
+        );
+      }
+      throw new WorkerMetaSendError(
+        'MEDIA_STORAGE_READ_FAILED',
+        'Failed to stream media object from private storage',
+        'TRANSIENT',
+      );
+    }
+
+    const uploadResult = await sender.uploadMedia({
+      phoneNumberId: params.senderPhone.metaPhoneNumberId,
+      accessToken: params.accessToken,
+      body: objectStreamResult.stream,
+      mimeType: asset.mimeType,
+      filename: asset.originalFilename ?? `${asset.mediaType.toLowerCase()}`,
+      contentLength: objectStreamResult.contentLength ?? asset.fileSize,
+    });
+    const metaMediaId = uploadResult.mediaId;
+
+    const uploadedAt = new Date();
+    const expiresAt = new Date(uploadedAt.getTime() + MEDIA_CACHE_TTL_MS);
+    await runWithWorkerTenantContext(db, jobData.tenantId, async (tx) => {
+      await tx.mediaAssetMetaUpload.upsert({
+        where: {
+          tenantId_mediaAssetId_phoneNumberId: {
+            tenantId: jobData.tenantId,
+            mediaAssetId: asset.id,
+            phoneNumberId: params.senderPhone.id,
+          },
+        },
+        update: {
+          metaMediaId,
+          uploadedAt,
+          expiresAt,
+        },
+        create: {
+          tenantId: jobData.tenantId,
+          mediaAssetId: asset.id,
+          phoneNumberId: params.senderPhone.id,
+          metaMediaId,
+          uploadedAt,
+          expiresAt,
+        },
+      });
+    });
+
+    logger.info(
+      {
+        messageId: params.messageId,
+        tenantId: jobData.tenantId,
+        mediaAssetId: asset.id,
+        phoneNumberId: params.senderPhone.id,
+        mediaCacheHit: false,
+      },
+      'Uploaded media to Meta Cloud API and cached Meta media ID',
+    );
+    return { metaMediaId, asset };
+  }
+
   let acceptedResponse: { messageId: string } | null = null;
   try {
-    acceptedResponse =
-      claimed.type === MessageType.TEMPLATE
-        ? await sender.sendTemplateMessage({
-            phoneNumberId: claimed.phoneNumber.metaPhoneNumberId,
+    if (isOutboundMediaMessageType(claimed.type)) {
+      if (!sender.uploadMedia || !sender.sendMediaMessage) {
+        throw new WorkerMetaSendError(
+          'META_MEDIA_SENDER_UNSUPPORTED',
+          'Worker Meta sender does not support media messaging',
+          'PERMANENT',
+        );
+      }
+      if (!claimed.mediaAssetId) {
+        throw new WorkerMetaSendError(
+          'MEDIA_ASSET_MISSING',
+          'Outbound media message is missing mediaAssetId',
+          'PERMANENT',
+        );
+      }
+
+      const senderPhone = claimed.phoneNumber;
+      if (!senderPhone) {
+        throw new WorkerMetaSendError(
+          'PHONE_NUMBER_MISSING',
+          'Outbound media message is missing sender phone number',
+          'PERMANENT',
+        );
+      }
+      const { metaMediaId, asset } = await resolveOrUploadMetaMediaId({
+        mediaAssetId: claimed.mediaAssetId,
+        senderPhone,
+        accessToken,
+        messageId: claimed.id,
+      });
+
+      acceptedResponse = await sender.sendMediaMessage({
+        phoneNumberId: senderPhone.metaPhoneNumberId,
+        accessToken,
+        to: recipientDigits,
+        mediaType: claimed.type,
+        metaMediaId,
+        caption:
+          claimed.caption ?? (typeof payload['caption'] === 'string' ? payload['caption'] : null),
+        filename:
+          asset.originalFilename ??
+          (typeof payload['originalFilename'] === 'string' ? payload['originalFilename'] : null),
+        replyToMetaMessageId: claimed.replyToMetaMessageId,
+        bizOpaqueCallbackData: claimed.id,
+      });
+    } else if (claimed.type === MessageType.TEMPLATE) {
+      let templateComponents: unknown[] | undefined = Array.isArray(payload['components'])
+        ? [...(payload['components'] as unknown[])]
+        : undefined;
+
+      if (claimed.mediaAssetId) {
+        const senderPhone = claimed.phoneNumber;
+        if (!senderPhone) {
+          throw new WorkerMetaSendError(
+            'PHONE_NUMBER_MISSING',
+            'Template media message is missing sender phone number',
+            'PERMANENT',
+          );
+        }
+        const { metaMediaId } = await resolveOrUploadMetaMediaId({
+          mediaAssetId: claimed.mediaAssetId,
+          senderPhone,
+          accessToken,
+          messageId: claimed.id,
+          requiredMediaType: MediaType.IMAGE,
+        });
+        const existingComponents = templateComponents ?? [];
+        const hasHeader = existingComponents.some(
+          (c) =>
+            typeof c === 'object' &&
+            c !== null &&
+            String((c as Record<string, unknown>)['type'] ?? '').toLowerCase() === 'header',
+        );
+        templateComponents = hasHeader
+          ? existingComponents
+          : [
+              {
+                type: 'header',
+                parameters: [{ type: 'image', image: { id: metaMediaId } }],
+              },
+              ...existingComponents,
+            ];
+      }
+
+      const rawCarouselMedia = Array.isArray(payload['carouselCardMediaAssetIds'])
+        ? (payload['carouselCardMediaAssetIds'] as Array<Record<string, unknown>>)
+        : [];
+      if (rawCarouselMedia.length > 0) {
+        const senderPhone = claimed.phoneNumber;
+        if (!senderPhone) {
+          throw new WorkerMetaSendError(
+            'PHONE_NUMBER_MISSING',
+            'Carousel template message is missing sender phone number',
+            'PERMANENT',
+          );
+        }
+
+        const existingComponents = templateComponents ? [...templateComponents] : [];
+        const carouselIdx = existingComponents.findIndex(
+          (c) =>
+            typeof c === 'object' &&
+            c !== null &&
+            String((c as Record<string, unknown>)['type'] ?? '').toLowerCase() === 'carousel',
+        );
+        const existingCarousel =
+          carouselIdx >= 0
+            ? ({ ...(existingComponents[carouselIdx] as Record<string, unknown>) } as Record<
+                string,
+                unknown
+              >)
+            : ({ type: 'carousel', cards: [] } as Record<string, unknown>);
+        const cardsList: Array<Record<string, unknown>> = Array.isArray(existingCarousel['cards'])
+          ? [...(existingCarousel['cards'] as Array<Record<string, unknown>>)]
+          : [];
+
+        for (const item of rawCarouselMedia) {
+          const cardIndex =
+            typeof item?.['cardIndex'] === 'number' ? item['cardIndex'] : Number.NaN;
+          const mediaAssetId =
+            typeof item?.['mediaAssetId'] === 'string' ? item['mediaAssetId'] : '';
+          if (!Number.isInteger(cardIndex) || cardIndex < 0 || !mediaAssetId) {
+            continue;
+          }
+
+          const { metaMediaId } = await resolveOrUploadMetaMediaId({
+            mediaAssetId,
+            senderPhone,
             accessToken,
-            to: recipientDigits,
-            templateName: claimed.templateName ?? String(payload['templateName'] ?? ''),
-            languageCode: claimed.templateLanguage ?? String(payload['languageCode'] ?? ''),
-            components: Array.isArray(payload['components']) ? payload['components'] : undefined,
-            bizOpaqueCallbackData: claimed.id,
-          })
-        : await sender.sendTextMessage({
-            phoneNumberId: claimed.phoneNumber.metaPhoneNumberId,
-            accessToken,
-            to: recipientDigits,
-            body: String(payload['body'] ?? ''),
-            previewUrl: Boolean(payload['previewUrl']),
-            bizOpaqueCallbackData: claimed.id,
+            messageId: claimed.id,
+            requiredMediaType: MediaType.IMAGE,
           });
+
+          const existingCardPos = cardsList.findIndex((c) => c['card_index'] === cardIndex);
+          const cardObj: Record<string, unknown> =
+            existingCardPos >= 0
+              ? { ...cardsList[existingCardPos] }
+              : { card_index: cardIndex, components: [] };
+          const cardComps = Array.isArray(cardObj['components'])
+            ? [...(cardObj['components'] as Array<Record<string, unknown>>)]
+            : [];
+          const hasCardHeader = cardComps.some(
+            (cc) => String(cc?.['type'] ?? '').toLowerCase() === 'header',
+          );
+          if (!hasCardHeader) {
+            cardComps.unshift({
+              type: 'header',
+              parameters: [{ type: 'image', image: { id: metaMediaId } }],
+            });
+          }
+          cardObj['components'] = cardComps;
+
+          if (existingCardPos >= 0) {
+            cardsList[existingCardPos] = cardObj;
+          } else {
+            cardsList.push(cardObj);
+          }
+        }
+
+        cardsList.sort((a, b) => Number(a['card_index'] ?? 0) - Number(b['card_index'] ?? 0));
+        existingCarousel['cards'] = cardsList;
+        if (carouselIdx >= 0) {
+          existingComponents[carouselIdx] = existingCarousel;
+        } else {
+          existingComponents.push(existingCarousel);
+        }
+        templateComponents = existingComponents;
+      }
+
+      acceptedResponse = await sender.sendTemplateMessage({
+        phoneNumberId: claimed.phoneNumber.metaPhoneNumberId,
+        accessToken,
+        to: recipientDigits,
+        templateName: claimed.templateName ?? String(payload['templateName'] ?? ''),
+        languageCode: claimed.templateLanguage ?? String(payload['languageCode'] ?? ''),
+        components: templateComponents,
+        replyToMetaMessageId: claimed.replyToMetaMessageId,
+        bizOpaqueCallbackData: claimed.id,
+      });
+    } else {
+      acceptedResponse = await sender.sendTextMessage({
+        phoneNumberId: claimed.phoneNumber.metaPhoneNumberId,
+        accessToken,
+        to: recipientDigits,
+        body: String(payload['body'] ?? ''),
+        previewUrl: Boolean(payload['previewUrl']),
+        replyToMetaMessageId: claimed.replyToMetaMessageId,
+        bizOpaqueCallbackData: claimed.id,
+      });
+    }
 
     const response = acceptedResponse;
     const sentOutbox = await runWithWorkerTenantContext(db, jobData.tenantId, async (tx) => {

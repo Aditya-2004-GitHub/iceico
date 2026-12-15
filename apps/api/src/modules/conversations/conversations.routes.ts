@@ -4,7 +4,10 @@ import type { ApiEnv } from '../../config/env.js';
 import type { AppLogger } from '../../common/logger/logger.js';
 import { createRequireAuthMiddleware } from '../../common/middleware/auth.middleware.js';
 import { createRequireTenantMiddleware } from '../../common/middleware/tenant.middleware.js';
-import { requirePermission } from '../../common/middleware/rbac.middleware.js';
+import {
+  requireAnyPermission,
+  requirePermission,
+} from '../../common/middleware/rbac.middleware.js';
 import { requireCsrf } from '../../common/middleware/csrf.middleware.js';
 import {
   validateBody,
@@ -42,7 +45,7 @@ export function createConversationsRouter(
     '/',
     requireAuth,
     requireTenant,
-    requirePermission('contacts:read'),
+    requireAnyPermission('inbox:read_assigned', 'inbox:read_all'),
     validateQuery(listConversationsQuerySchema),
     controller.listConversations,
   );
@@ -51,7 +54,7 @@ export function createConversationsRouter(
     '/members',
     requireAuth,
     requireTenant,
-    requirePermission('contacts:read'),
+    requireAnyPermission('inbox:assign', 'inbox:read_all', 'team:read'),
     controller.listAssignableMembers,
   );
 
@@ -59,7 +62,7 @@ export function createConversationsRouter(
     '/:conversationId',
     requireAuth,
     requireTenant,
-    requirePermission('contacts:read'),
+    requireAnyPermission('inbox:read_assigned', 'inbox:read_all'),
     validateParams(conversationIdParamSchema),
     controller.getConversation,
   );
@@ -68,7 +71,7 @@ export function createConversationsRouter(
     '/:conversationId/messages',
     requireAuth,
     requireTenant,
-    requirePermission('contacts:read'),
+    requireAnyPermission('inbox:read_assigned', 'inbox:read_all'),
     validateParams(conversationIdParamSchema),
     validateQuery(listConversationMessagesQuerySchema),
     controller.listConversationMessages,
@@ -78,7 +81,7 @@ export function createConversationsRouter(
     '/:conversationId/assignment',
     requireAuth,
     requireTenant,
-    requirePermission('messages:send'),
+    requirePermission('inbox:assign'),
     requireCsrf,
     validateParams(conversationIdParamSchema),
     validateBody(assignConversationSchema),
@@ -89,7 +92,7 @@ export function createConversationsRouter(
     '/:conversationId/status',
     requireAuth,
     requireTenant,
-    requirePermission('messages:send'),
+    requirePermission('inbox:manage_status'),
     requireCsrf,
     validateParams(conversationIdParamSchema),
     validateBody(updateConversationStatusSchema),
@@ -100,7 +103,7 @@ export function createConversationsRouter(
     '/:conversationId/read',
     requireAuth,
     requireTenant,
-    requirePermission('contacts:read'),
+    requireAnyPermission('inbox:read_assigned', 'inbox:read_all'),
     requireCsrf,
     validateParams(conversationIdParamSchema),
     controller.markRead,

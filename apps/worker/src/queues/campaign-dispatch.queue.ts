@@ -7,6 +7,9 @@ import {
   ConsentStatus,
   ConversationStatus,
   type DatabaseService,
+  MediaProcessingStatus,
+  MediaScanStatus,
+  MediaType,
   MessageDirection,
   MessageStatus,
   MessageType,
@@ -28,6 +31,7 @@ import {
 import type { WorkerLogger } from '../logger.js';
 import { runWithWorkerTenantContext } from './bootstrap.queue.js';
 import { tryFinalizeCampaignCompletionTx } from './campaign-recipient-sync.js';
+import { RELEASE_LOCK_LUA, type RecoveryLockRedis } from './media-processing.queue.js';
 
 export type CampaignDispatchOutcome =
   | 'prepared_more'
@@ -482,6 +486,7 @@ export function registerCampaignDispatchWorker(
   queueName: string = QUEUE_NAMES.CAMPAIGN_DISPATCH,
 ): {
   worker: Worker<CampaignDispatchJobPayload>;
+  dispatcher: CampaignContinuationDispatcher;
   closeQueue: () => Promise<void>;
 } {
   const continuationQueue = new Queue<CampaignDispatchJobPayload>(queueName, {
@@ -539,10 +544,514 @@ export function registerCampaignDispatchWorker(
 
   return {
     worker,
+    dispatcher: continuationDispatcher,
     closeQueue: async () => {
       await continuationQueue.close();
     },
   };
+}
+
+function hasImageHeaderComponent(componentsJson: Prisma.JsonValue): boolean {
+  const components = Array.isArray(componentsJson) ? componentsJson : [];
+  for (const raw of components) {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) continue;
+    const comp = raw as Record<string, unknown>;
+    const type = typeof comp['type'] === 'string' ? comp['type'].toUpperCase() : '';
+    if (type === 'HEADER') {
+      const format = typeof comp['format'] === 'string' ? comp['format'].toUpperCase() : 'TEXT';
+      if (format === 'IMAGE') return true;
+    }
+  }
+  return false;
+}
+
+function getHeaderMediaAssetIdFromConfig(configJson: Prisma.JsonValue): string | null {
+  const config =
+    typeof configJson === 'object' && configJson !== null && !Array.isArray(configJson)
+      ? (configJson as Record<string, unknown>)
+      : {};
+  const raw = config['headerMediaAssetId'];
+  return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : null;
+}
+
+function validateScheduledTemplateCompatibility(
+  componentsJson: Prisma.JsonValue,
+  configJson: Prisma.JsonValue,
+): string | null {
+  const components = Array.isArray(componentsJson) ? componentsJson : [];
+  const config =
+    typeof configJson === 'object' && configJson !== null && !Array.isArray(configJson)
+      ? (configJson as Record<string, unknown>)
+      : {};
+  const rawVars = config['templateVariables'];
+  const templateVariables =
+    typeof rawVars === 'object' && rawVars !== null && !Array.isArray(rawVars)
+      ? (rawVars as Record<string, unknown>)
+      : {};
+  const requiredIndices = new Set<number>();
+
+  for (const raw of components) {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) continue;
+    const comp = raw as Record<string, unknown>;
+    const type = typeof comp['type'] === 'string' ? comp['type'].toUpperCase() : '';
+    if (type === 'HEADER') {
+      const format = typeof comp['format'] === 'string' ? comp['format'].toUpperCase() : 'TEXT';
+      if (format === 'IMAGE') {
+        if (!getHeaderMediaAssetIdFromConfig(configJson)) {
+          return 'A header image is required for templates with an IMAGE header';
+        }
+      } else if (format !== 'TEXT') {
+        return `Template header format ${format} is not supported for campaign dispatch`;
+      }
+      const text = typeof comp['text'] === 'string' ? comp['text'] : '';
+      for (const m of text.matchAll(/\{\{(\d+)\}\}/g)) {
+        requiredIndices.add(Number(m[1]));
+      }
+    } else if (type === 'BODY') {
+      const text = typeof comp['text'] === 'string' ? comp['text'] : '';
+      for (const m of text.matchAll(/\{\{(\d+)\}\}/g)) {
+        requiredIndices.add(Number(m[1]));
+      }
+    }
+  }
+
+  for (const idx of requiredIndices) {
+    const val = templateVariables[String(idx)];
+    if (typeof val !== 'string' || val.trim().length === 0) {
+      return `Missing template variable mapping for parameter {{${idx}}}`;
+    }
+  }
+
+  return null;
+}
+
+export interface CampaignRecoveryHooks {
+  onBeforePostCommitEnqueue?: () => Promise<void> | void;
+  onAfterPostCommitEnqueueBeforeMark?: () => Promise<void> | void;
+}
+
+export async function recoverTenantCampaignDispatches(
+  db: DatabaseService,
+  tenantId: string,
+  dispatcher: CampaignContinuationDispatcher,
+  logger: WorkerLogger,
+  options?: {
+    limit?: number;
+    now?: Date;
+    hooks?: CampaignRecoveryHooks;
+  },
+): Promise<{
+  scheduledTriggered: number;
+  scheduledFailed: number;
+  recovered: number;
+  staleReclaimed: number;
+  failed: number;
+}> {
+  const limit = options?.limit ?? 20;
+  const now = options?.now ?? new Date();
+  const staleQueuedCutoff = new Date(now.getTime() - 60_000);
+
+  const txResult = await runWithWorkerTenantContext(db, tenantId, async (tx) => {
+    const candidates: Array<{ campaignId: string; dispatchGeneration: number }> = [];
+    let scheduledTriggered = 0;
+    let scheduledFailed = 0;
+    let staleReclaimed = 0;
+
+    // 1. Claim due SCHEDULED campaigns (scheduledAt <= now, materializationStatus = COMPLETED)
+    const dueScheduled = await tx.campaign.findMany({
+      where: {
+        tenantId,
+        status: CampaignStatus.SCHEDULED,
+        materializationStatus: CampaignMaterializationStatus.COMPLETED,
+        scheduledAt: { not: null, lte: now },
+      },
+      orderBy: [{ scheduledAt: 'asc' }, { id: 'asc' }],
+      take: limit,
+      select: { id: true },
+    });
+
+    for (const row of dueScheduled) {
+      const lockedRows = await tx.$queryRaw<
+        Array<{
+          id: string;
+          status: CampaignStatus;
+          materialization_status: CampaignMaterializationStatus;
+          scheduled_at: Date | null;
+          template_id: string | null;
+          config_json: Prisma.JsonValue;
+          dispatch_generation: number;
+        }>
+      >`
+        SELECT id, status, materialization_status, scheduled_at, template_id, config_json, dispatch_generation
+        FROM campaigns
+        WHERE id = ${row.id}::uuid AND tenant_id = ${tenantId}::uuid
+        FOR UPDATE SKIP LOCKED
+      `;
+      const locked = lockedRows[0];
+      if (
+        !locked ||
+        locked.status !== CampaignStatus.SCHEDULED ||
+        locked.materialization_status !== CampaignMaterializationStatus.COMPLETED ||
+        !locked.scheduled_at ||
+        locked.scheduled_at.getTime() > now.getTime()
+      ) {
+        continue;
+      }
+
+      let preconditionError: string | null = null;
+      if (!locked.template_id) {
+        preconditionError = 'An APPROVED template is required before campaign dispatch';
+      } else {
+        const template = await tx.messageTemplate.findFirst({
+          where: { id: locked.template_id, tenantId },
+          select: { id: true, wabaId: true, status: true, componentsJson: true },
+        });
+        if (!template || template.status !== TemplateStatus.APPROVED) {
+          preconditionError = 'Approved WhatsApp template is unavailable for sending';
+        } else {
+          const compatError = validateScheduledTemplateCompatibility(
+            template.componentsJson,
+            locked.config_json,
+          );
+          if (compatError) {
+            preconditionError = compatError;
+          } else {
+            const phone = await tx.phoneNumber.findFirst({
+              where: {
+                tenantId,
+                wabaId: template.wabaId,
+                status: PhoneNumberStatus.CONNECTED,
+                waba: { status: WabaStatus.CONNECTED },
+              },
+              orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+              select: { id: true },
+            });
+            if (!phone) {
+              preconditionError = 'No connected WhatsApp phone number available for template WABA';
+            } else if (hasImageHeaderComponent(template.componentsJson)) {
+              const headerMediaAssetId = getHeaderMediaAssetIdFromConfig(locked.config_json);
+              const headerAsset = headerMediaAssetId
+                ? await tx.mediaAsset.findFirst({
+                    where: { id: headerMediaAssetId, tenantId, deletedAt: null },
+                    select: { id: true, mediaType: true, processingStatus: true, scanStatus: true },
+                  })
+                : null;
+              if (
+                !headerAsset ||
+                headerAsset.mediaType !== MediaType.IMAGE ||
+                headerAsset.processingStatus !== MediaProcessingStatus.READY ||
+                headerAsset.scanStatus === MediaScanStatus.INFECTED
+              ) {
+                preconditionError =
+                  'Campaign header image asset is missing, deleted, or unavailable for sending';
+              }
+            }
+          }
+        }
+      }
+
+      if (preconditionError) {
+        await tx.campaign.update({
+          where: { id: locked.id },
+          data: {
+            status: CampaignStatus.FAILED,
+            dispatchError: preconditionError.slice(0, 500),
+            dispatchOwnerId: null,
+            dispatchLeaseExpiresAt: null,
+          },
+        });
+        logger.warn(
+          { tenantId, campaignId: locked.id, reason: preconditionError.slice(0, 200) },
+          'Scheduled campaign failed eligibility validation before dispatch',
+        );
+        scheduledFailed += 1;
+        continue;
+      }
+
+      const nextGen = locked.dispatch_generation + 1;
+      await tx.campaign.update({
+        where: { id: locked.id },
+        data: {
+          status: CampaignStatus.QUEUED,
+          dispatchGeneration: nextGen,
+          dispatchOwnerId: null,
+          dispatchLeaseExpiresAt: null,
+          dispatchEnqueuedAt: null,
+          dispatchPreparedAt: null,
+          dispatchError: null,
+        },
+      });
+      scheduledTriggered += 1;
+      candidates.push({ campaignId: locked.id, dispatchGeneration: nextGen });
+    }
+
+    // 2. Reclaim RUNNING campaigns with expired leases that have not completed preparation
+    const expiredRunning = await tx.campaign.findMany({
+      where: {
+        tenantId,
+        status: CampaignStatus.RUNNING,
+        dispatchPreparedAt: null,
+        dispatchLeaseExpiresAt: { not: null, lte: now },
+      },
+      orderBy: [{ dispatchLeaseExpiresAt: 'asc' }, { id: 'asc' }],
+      take: limit,
+      select: { id: true },
+    });
+
+    for (const row of expiredRunning) {
+      const lockedRows = await tx.$queryRaw<
+        Array<{
+          id: string;
+          status: CampaignStatus;
+          dispatch_generation: number;
+          dispatch_lease_expires_at: Date | null;
+          dispatch_prepared_at: Date | null;
+        }>
+      >`
+        SELECT id, status, dispatch_generation, dispatch_lease_expires_at, dispatch_prepared_at
+        FROM campaigns
+        WHERE id = ${row.id}::uuid AND tenant_id = ${tenantId}::uuid
+        FOR UPDATE SKIP LOCKED
+      `;
+      const locked = lockedRows[0];
+      if (
+        !locked ||
+        locked.status !== CampaignStatus.RUNNING ||
+        locked.dispatch_prepared_at !== null ||
+        !locked.dispatch_lease_expires_at ||
+        locked.dispatch_lease_expires_at.getTime() > now.getTime()
+      ) {
+        continue;
+      }
+      const nextGen = locked.dispatch_generation + 1;
+      await tx.campaign.update({
+        where: { id: locked.id },
+        data: {
+          dispatchGeneration: nextGen,
+          dispatchOwnerId: null,
+          dispatchLeaseExpiresAt: null,
+          dispatchEnqueuedAt: null,
+        },
+      });
+      staleReclaimed += 1;
+      candidates.push({ campaignId: locked.id, dispatchGeneration: nextGen });
+    }
+
+    // 3. Enqueue QUEUED campaigns where initial enqueue failed or job was never claimed
+    const pendingQueued = await tx.campaign.findMany({
+      where: {
+        tenantId,
+        status: CampaignStatus.QUEUED,
+        dispatchPreparedAt: null,
+        OR: [
+          { dispatchEnqueuedAt: null },
+          { dispatchOwnerId: null, updatedAt: { lt: staleQueuedCutoff } },
+        ],
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      take: limit,
+      select: { id: true, dispatchGeneration: true },
+    });
+
+    for (const q of pendingQueued) {
+      if (!candidates.some((c) => c.campaignId === q.id)) {
+        candidates.push({ campaignId: q.id, dispatchGeneration: q.dispatchGeneration });
+      }
+    }
+
+    return { candidates, scheduledTriggered, scheduledFailed, staleReclaimed };
+  });
+
+  // Post-commit: enqueue outside PostgreSQL transaction, reusing deterministic jobId
+  let recovered = 0;
+  let failed = 0;
+  for (const item of txResult.candidates) {
+    try {
+      await options?.hooks?.onBeforePostCommitEnqueue?.();
+      await dispatcher.enqueue(
+        {
+          campaignId: item.campaignId,
+          tenantId,
+          dispatchGeneration: item.dispatchGeneration,
+          trigger: 'recovery',
+        },
+        {
+          jobId: buildWorkerCampaignDispatchJobId(item.campaignId, item.dispatchGeneration),
+        },
+      );
+      await options?.hooks?.onAfterPostCommitEnqueueBeforeMark?.();
+      await runWithWorkerTenantContext(db, tenantId, async (tx) => {
+        await tx.campaign.updateMany({
+          where: {
+            id: item.campaignId,
+            tenantId,
+            status: { in: [CampaignStatus.QUEUED, CampaignStatus.RUNNING] },
+            dispatchGeneration: item.dispatchGeneration,
+            dispatchEnqueuedAt: null,
+          },
+          data: { dispatchEnqueuedAt: new Date() },
+        });
+      });
+      recovered += 1;
+    } catch (err) {
+      failed += 1;
+      logger.warn(
+        {
+          tenantId,
+          campaignId: item.campaignId,
+          dispatchGeneration: item.dispatchGeneration,
+          errName: err instanceof Error ? err.name : 'UnknownError',
+        },
+        'Campaign dispatch recovery enqueue failed',
+      );
+    }
+  }
+
+  return {
+    scheduledTriggered: txResult.scheduledTriggered,
+    scheduledFailed: txResult.scheduledFailed,
+    recovered,
+    staleReclaimed: txResult.staleReclaimed,
+    failed,
+  };
+}
+
+export async function runCampaignDispatchRecoverySweep(params: {
+  db: DatabaseService;
+  redis: RecoveryLockRedis;
+  dispatcher: CampaignContinuationDispatcher;
+  logger: WorkerLogger;
+  lockKey?: string;
+  lockTtlMs?: number;
+  tenantBatchSize?: number;
+  perTenantLimit?: number;
+  now?: Date;
+  hooks?: CampaignRecoveryHooks;
+}): Promise<{
+  acquired: boolean;
+  tenantsScanned: number;
+  scheduledTriggered: number;
+  scheduledFailed: number;
+  recovered: number;
+  staleReclaimed: number;
+  failed: number;
+}> {
+  const lockKey = params.lockKey ?? 'lock:campaign:dispatch:recovery';
+  const lockTtlMs = params.lockTtlMs ?? 25_000;
+  const tenantBatchSize = params.tenantBatchSize ?? 50;
+  const perTenantLimit = params.perTenantLimit ?? 20;
+  const ownerToken = randomUUID();
+
+  let lockResult: string | null;
+  try {
+    lockResult = await params.redis.set(lockKey, ownerToken, 'PX', lockTtlMs, 'NX');
+  } catch (err) {
+    params.logger.warn(
+      { errName: err instanceof Error ? err.name : 'UnknownError' },
+      'Unable to acquire Redis lock for campaign dispatch recovery sweep',
+    );
+    return {
+      acquired: false,
+      tenantsScanned: 0,
+      scheduledTriggered: 0,
+      scheduledFailed: 0,
+      recovered: 0,
+      staleReclaimed: 0,
+      failed: 0,
+    };
+  }
+
+  if (lockResult !== 'OK') {
+    params.logger.debug?.(
+      { lockKey },
+      'Skipped campaign dispatch recovery sweep; Redis lock held by another worker',
+    );
+    return {
+      acquired: false,
+      tenantsScanned: 0,
+      scheduledTriggered: 0,
+      scheduledFailed: 0,
+      recovered: 0,
+      staleReclaimed: 0,
+      failed: 0,
+    };
+  }
+
+  let tenantsScanned = 0;
+  let scheduledTriggered = 0;
+  let scheduledFailed = 0;
+  let recovered = 0;
+  let staleReclaimed = 0;
+  let failed = 0;
+
+  try {
+    let cursorId: string | undefined;
+    while (true) {
+      const tenants = await params.db.client.tenant.findMany({
+        where: { status: 'ACTIVE' },
+        ...(cursorId ? { cursor: { id: cursorId }, skip: 1 } : {}),
+        orderBy: [{ id: 'asc' }],
+        take: tenantBatchSize,
+        select: { id: true },
+      });
+      if (tenants.length === 0) break;
+
+      for (const tenant of tenants) {
+        tenantsScanned += 1;
+        const res = await recoverTenantCampaignDispatches(
+          params.db,
+          tenant.id,
+          params.dispatcher,
+          params.logger,
+          {
+            limit: perTenantLimit,
+            now: params.now,
+            hooks: params.hooks,
+          },
+        );
+        scheduledTriggered += res.scheduledTriggered;
+        scheduledFailed += res.scheduledFailed;
+        recovered += res.recovered;
+        staleReclaimed += res.staleReclaimed;
+        failed += res.failed;
+      }
+
+      if (tenants.length < tenantBatchSize) break;
+      cursorId = tenants[tenants.length - 1]!.id;
+    }
+
+    if (
+      scheduledTriggered > 0 ||
+      scheduledFailed > 0 ||
+      recovered > 0 ||
+      staleReclaimed > 0 ||
+      failed > 0
+    ) {
+      params.logger.info(
+        {
+          tenantsScanned,
+          scheduledTriggered,
+          scheduledFailed,
+          recovered,
+          staleReclaimed,
+          failed,
+        },
+        'Completed campaign dispatch recovery sweep',
+      );
+    }
+
+    return {
+      acquired: true,
+      tenantsScanned,
+      scheduledTriggered,
+      scheduledFailed,
+      recovered,
+      staleReclaimed,
+      failed,
+    };
+  } finally {
+    await params.redis.eval(RELEASE_LOCK_LUA, 1, lockKey, ownerToken).catch(() => {});
+  }
 }
 
 async function processCampaignSendingBatch(
@@ -653,6 +1162,41 @@ async function processCampaignSendingBatch(
         skippedCount: 0,
         nextCursorId: null as string | null,
       };
+    }
+
+    let resolvedHeaderMediaAssetId: string | null = null;
+    if (hasImageHeaderComponent(campaign.template.componentsJson)) {
+      const candidateMediaId = getHeaderMediaAssetIdFromConfig(campaign.configJson);
+      const headerAsset = candidateMediaId
+        ? await tx.mediaAsset.findFirst({
+            where: { id: candidateMediaId, tenantId: jobData.tenantId, deletedAt: null },
+            select: { id: true, mediaType: true, processingStatus: true, scanStatus: true },
+          })
+        : null;
+      if (
+        !headerAsset ||
+        headerAsset.mediaType !== MediaType.IMAGE ||
+        headerAsset.processingStatus !== MediaProcessingStatus.READY ||
+        headerAsset.scanStatus === MediaScanStatus.INFECTED
+      ) {
+        await tx.campaign.update({
+          where: { id: locked.id },
+          data: {
+            status: CampaignStatus.FAILED,
+            dispatchError:
+              'Campaign header image asset is missing, deleted, or unavailable for sending',
+            dispatchOwnerId: null,
+            dispatchLeaseExpiresAt: null,
+          },
+        });
+        return {
+          outcome: 'failed_precondition' as const,
+          messagesToEnqueue: [] as Array<{ messageId: string; purpose: string }>,
+          skippedCount: 0,
+          nextCursorId: null as string | null,
+        };
+      }
+      resolvedHeaderMediaAssetId = headerAsset.id;
     }
 
     const batch = await tx.campaignRecipient.findMany({
@@ -781,6 +1325,7 @@ async function processCampaignSendingBatch(
             templateId: campaign.template.id,
             templateName: campaign.template.name,
             templateLanguage: campaign.template.language,
+            ...(resolvedHeaderMediaAssetId ? { mediaAssetId: resolvedHeaderMediaAssetId } : {}),
             idempotencyKey,
             payloadJson: {
               templateName: campaign.template.name,

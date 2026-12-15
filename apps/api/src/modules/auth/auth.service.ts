@@ -485,6 +485,13 @@ export class AuthService {
     }
 
     const memberships = await this.repo.findActiveMemberships(userId);
+    const activeMembership = activeTenantId
+      ? memberships.find((m) => m.tenant.id === activeTenantId)
+      : undefined;
+    const activeTenantPermissions = activeMembership
+      ? activeMembership.role.permissions.map((rp) => rp.permission.key)
+      : [];
+
     return {
       id: user.id,
       email: user.email,
@@ -494,6 +501,8 @@ export class AuthService {
       emailVerifiedAt: user.emailVerifiedAt,
       createdAt: user.createdAt,
       activeTenantId,
+      activeTenantRoleName: activeMembership?.role.name ?? null,
+      activeTenantPermissions,
       memberships: memberships.map((m) => ({
         membershipId: m.id,
         tenantId: m.tenant.id,

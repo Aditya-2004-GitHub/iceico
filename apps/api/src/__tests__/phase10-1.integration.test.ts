@@ -622,4 +622,105 @@ describe('Phase 10.1: Campaign Database Architecture & APIs Integration', () => 
     expect(legacyStats.body.data.totalRecipients).toBe(1);
     expect(legacyStats.body.data.byStatus.CANCELLED).toBe(1);
   });
+
+  it('requires a valid same-tenant IMAGE mediaAssetId when scheduling an IMAGE-header template campaign', async () => {
+    const ownerACookies = await loginAs(ownerAEmail);
+    const wabaA = await adminDb.client.whatsappBusinessAccount.findFirstOrThrow({
+      where: { tenantId: tenantAId },
+    });
+    const imgTpl = await adminDb.client.messageTemplate.create({
+      data: {
+        tenantId: tenantAId,
+        wabaId: wabaA.id,
+        metaTemplateId: `meta-img-hdr-${suffix}`,
+        name: `img_hdr_${suffix}`,
+        language: 'en_US',
+        category: 'MARKETING',
+        status: TemplateStatus.APPROVED,
+        componentsJson: [
+          { type: 'HEADER', format: 'IMAGE' },
+          { type: 'BODY', text: 'Promo body' },
+        ],
+      },
+    });
+    const assetA = await adminDb.client.mediaAsset.create({
+      data: {
+        tenantId: tenantAId,
+        mediaType: 'IMAGE',
+        origin: 'USER_UPLOAD',
+        mimeType: 'image/png',
+        originalFilename: 'hdr.png',
+        storageKey: `tenants/${tenantAId}/hdr-${suffix}.png`,
+        fileSize: 100,
+        checksumSha256: `sha-a-${suffix}`,
+        processingStatus: 'READY',
+        scanStatus: 'SKIPPED',
+      },
+    });
+    const assetB = await adminDb.client.mediaAsset.create({
+      data: {
+        tenantId: tenantBId,
+        mediaType: 'IMAGE',
+        origin: 'USER_UPLOAD',
+        mimeType: 'image/png',
+        originalFilename: 'hdr-b.png',
+        storageKey: `tenants/${tenantBId}/hdr-${suffix}.png`,
+        fileSize: 100,
+        checksumSha256: `sha-b-${suffix}`,
+        processingStatus: 'READY',
+        scanStatus: 'SKIPPED',
+      },
+    });
+
+    const futureIso = new Date(Date.now() + 3_600_000).toISOString();
+
+    // Cross-tenant headerMediaAssetId rejected on create -> 422
+    const crossCreate = await request(app)
+      .post('/api/v1/campaigns')
+      .set('Cookie', toCookieHeader(ownerACookies))
+      .set('X-CSRF-Token', ownerACookies['wa_csrf']!)
+      .send({
+        name: 'Cross Header Img',
+        campaignType: 'SCHEDULED',
+        templateId: imgTpl.id,
+        scheduledAt: futureIso,
+        config: { headerMediaAssetId: assetB.id },
+      });
+    expect(crossCreate.status).toBe(422);
+
+    // Draft without header image succeeds, but scheduling without it returns 422
+    const draftRes = await request(app)
+      .post('/api/v1/campaigns')
+      .set('Cookie', toCookieHeader(ownerACookies))
+      .set('X-CSRF-Token', ownerACookies['wa_csrf']!)
+      .send({
+        name: 'Missing Header Img',
+        campaignType: 'SCHEDULED',
+        templateId: imgTpl.id,
+        scheduledAt: futureIso,
+      });
+    expect(draftRes.status).toBe(201);
+    const campId = draftRes.body.data.id as string;
+
+    const schedWithoutImg = await request(app)
+      .patch(`/api/v1/campaigns/${campId}`)
+      .set('Cookie', toCookieHeader(ownerACookies))
+      .set('X-CSRF-Token', ownerACookies['wa_csrf']!)
+      .send({ status: 'SCHEDULED', scheduledAt: futureIso });
+    expect(schedWithoutImg.status).toBe(422);
+
+    // Scheduling with valid same-tenant IMAGE asset succeeds and persists headerMediaAssetId
+    const schedWithImg = await request(app)
+      .patch(`/api/v1/campaigns/${campId}`)
+      .set('Cookie', toCookieHeader(ownerACookies))
+      .set('X-CSRF-Token', ownerACookies['wa_csrf']!)
+      .send({
+        status: 'SCHEDULED',
+        scheduledAt: futureIso,
+        config: { headerMediaAssetId: assetA.id },
+      });
+    expect(schedWithImg.status).toBe(200);
+    expect(schedWithImg.body.data.status).toBe('SCHEDULED');
+    expect(schedWithImg.body.data.config.headerMediaAssetId).toBe(assetA.id);
+  });
 });

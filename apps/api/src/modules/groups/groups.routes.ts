@@ -34,7 +34,7 @@ export function createGroupsRouter(prisma: PrismaClient, env: ApiEnv, db: Databa
 
   router.get(
     '/',
-    requirePermission('contacts:read'),
+    requirePermission('contacts:browse'),
     validateQuery(listGroupsQuerySchema),
     controller.listGroups,
   );
@@ -47,7 +47,7 @@ export function createGroupsRouter(prisma: PrismaClient, env: ApiEnv, db: Databa
   );
   router.get(
     '/:groupId',
-    requirePermission('contacts:read'),
+    requirePermission('contacts:browse'),
     validateParams(groupIdParamSchema),
     controller.getGroup,
   );
@@ -75,7 +75,7 @@ export function createGroupsRouter(prisma: PrismaClient, env: ApiEnv, db: Databa
   );
   router.get(
     '/:groupId/members',
-    requirePermission('contacts:read'),
+    requirePermission('contacts:browse'),
     validateParams(groupIdParamSchema),
     validateQuery(listGroupMembersQuerySchema),
     controller.listMembers,

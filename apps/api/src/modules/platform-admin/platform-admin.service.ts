@@ -1,5 +1,8 @@
+import type { MailAdapter } from '../../infrastructure/mail/mail.adapter.js';
 import type {
   AddTenantOwnerDto,
+  CreateTenantDto,
+  DeleteTenantDto,
   ListMembershipsQueryDto,
   ListTenantsQueryDto,
   RemoveMembershipDto,
@@ -18,7 +21,10 @@ import type {
 } from './platform-admin.repository.js';
 
 export class PlatformAdminService {
-  constructor(private readonly repository: PlatformAdminRepository) {}
+  constructor(
+    private readonly repository: PlatformAdminRepository,
+    private readonly mailAdapter?: MailAdapter,
+  ) {}
 
   async getOverview(): Promise<PlatformAdminOverviewDto> {
     return this.repository.getOverviewMetrics();
@@ -77,6 +83,42 @@ export class PlatformAdminService {
     return this.repository.removeMembership(tenantId, membershipId, actorUserId, dto.reason, ip);
   }
 
+  async createBusinessWorkspace(
+    actorUserId: string,
+    dto: CreateTenantDto,
+    ip?: string,
+  ): Promise<{
+    tenant: PlatformTenantSummaryDto;
+    owner: TenantOwnerSummaryDto;
+    existingUserReused: boolean;
+    passwordSetupRequired: boolean;
+  }> {
+    const result = await this.repository.createBusinessWorkspace(actorUserId, dto, ip);
+    if (result.passwordSetupRequired && result.passwordSetupToken && this.mailAdapter) {
+      await this.mailAdapter.sendPasswordResetEmail({
+        to: result.owner.email,
+        name: result.owner.name,
+        token: result.passwordSetupToken,
+        expiresInMinutes: 24 * 60,
+      });
+    }
+    return {
+      tenant: result.tenant,
+      owner: result.owner,
+      existingUserReused: result.existingUserReused,
+      passwordSetupRequired: result.passwordSetupRequired,
+    };
+  }
+
+  async deleteBusinessWorkspace(
+    tenantId: string,
+    actorUserId: string,
+    dto: DeleteTenantDto,
+    ip?: string,
+  ): Promise<{ deleted: true; tenantId: string; businessName: string; slug: string }> {
+    return this.repository.deleteBusinessWorkspace(tenantId, actorUserId, dto.reason, ip);
+  }
+
   async addTenantOwner(
     tenantId: string,
     actorUserId: string,
@@ -87,7 +129,20 @@ export class PlatformAdminService {
     existingUserReused: boolean;
     passwordSetupRequired: boolean;
   }> {
-    return this.repository.addTenantOwner(tenantId, actorUserId, dto, ip);
+    const result = await this.repository.addTenantOwner(tenantId, actorUserId, dto, ip);
+    if (result.passwordSetupRequired && result.passwordSetupToken && this.mailAdapter) {
+      await this.mailAdapter.sendPasswordResetEmail({
+        to: result.owner.email,
+        name: result.owner.name,
+        token: result.passwordSetupToken,
+        expiresInMinutes: 24 * 60,
+      });
+    }
+    return {
+      owner: result.owner,
+      existingUserReused: result.existingUserReused,
+      passwordSetupRequired: result.passwordSetupRequired,
+    };
   }
 
   async transferOwnership(

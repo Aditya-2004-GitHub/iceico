@@ -19,6 +19,10 @@ export function tenantRoom(tenantId: string): string {
   return `tenant:${tenantId}`;
 }
 
+export function userTenantRoom(tenantId: string, userId: string): string {
+  return `tenant:${tenantId}:user:${userId}`;
+}
+
 export function conversationRoom(tenantId: string, conversationId: string): string {
   return `tenant:${tenantId}:conversation:${conversationId}`;
 }
@@ -90,6 +94,8 @@ export function buildMessagePreview(
     typeof (record['text'] as Record<string, unknown>)['body'] === 'string'
   ) {
     text = String((record['text'] as Record<string, unknown>)['body']);
+  } else if (typeof record['caption'] === 'string' && record['caption'].trim().length > 0) {
+    text = `[${type}] ${record['caption']}`;
   } else {
     text = `[${type}]`;
   }

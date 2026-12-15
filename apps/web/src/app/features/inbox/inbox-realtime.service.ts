@@ -86,6 +86,17 @@ export class InboxRealtimeService implements OnDestroy {
       });
     }
 
+    for (const convEventName of [
+      'conversation:message.created',
+      'conversation:message.status.updated',
+    ]) {
+      socket.on(convEventName, (envelope: RealtimeEventEnvelope) => {
+        if (envelope && envelope.eventId && envelope.eventType) {
+          this.events$.next(envelope);
+        }
+      });
+    }
+
     this.socket = socket;
   }
 

@@ -56,6 +56,16 @@ export interface MaterializeAudienceResponse {
   alreadyMaterialized: boolean;
 }
 
+export interface CampaignMediaAssetDto {
+  id: string;
+  mediaType: 'IMAGE' | 'DOCUMENT' | 'VIDEO';
+  mimeType: string;
+  originalFilename: string | null;
+  fileSize: number;
+  processingStatus: 'PENDING' | 'READY' | 'FAILED';
+  scanStatus: 'PENDING' | 'CLEAN' | 'INFECTED' | 'SKIPPED';
+}
+
 export function extractCampaignApiError(err: unknown, fallback: string): string {
   if (err instanceof HttpErrorResponse) {
     if (err.status === 401) {
@@ -207,5 +217,23 @@ export class CampaignsApiService {
         { params: httpParams },
       )
       .pipe(map((res) => res.data));
+  }
+
+  uploadHeaderImage(file: File): Observable<CampaignMediaAssetDto> {
+    const formData = new FormData();
+    formData.append('mediaType', 'IMAGE');
+    formData.append('file', file, file.name);
+    return this.http
+      .post<ApiSuccessEnvelope<{ mediaAsset: CampaignMediaAssetDto }>>(
+        `${environment.apiBaseUrl}/media/upload`,
+        formData,
+      )
+      .pipe(map((r) => r.data.mediaAsset));
+  }
+
+  getMediaContentBlob(mediaId: string): Observable<Blob> {
+    return this.http.get(`${environment.apiBaseUrl}/media/${encodeURIComponent(mediaId)}/content`, {
+      responseType: 'blob',
+    });
   }
 }

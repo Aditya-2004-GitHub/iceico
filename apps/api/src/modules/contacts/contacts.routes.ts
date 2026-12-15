@@ -4,7 +4,10 @@ import type { ApiEnv } from '../../config/env.js';
 import type { AppLogger } from '../../common/logger/logger.js';
 import { createRequireAuthMiddleware } from '../../common/middleware/auth.middleware.js';
 import { createRequireTenantMiddleware } from '../../common/middleware/tenant.middleware.js';
-import { requirePermission } from '../../common/middleware/rbac.middleware.js';
+import {
+  requireAnyPermission,
+  requirePermission,
+} from '../../common/middleware/rbac.middleware.js';
 import { requireCsrf } from '../../common/middleware/csrf.middleware.js';
 import { createApiRateLimiter } from '../../common/middleware/rate-limit.middleware.js';
 import {
@@ -42,7 +45,7 @@ export function createContactsRouter(
 
   router.get(
     '/',
-    requirePermission('contacts:read'),
+    requirePermission('contacts:browse'),
     validateQuery(listContactsQuerySchema),
     controller.listContacts,
   );
@@ -78,7 +81,7 @@ export function createContactsRouter(
   );
   router.get(
     '/:contactId',
-    requirePermission('contacts:read'),
+    requireAnyPermission('contacts:browse', 'inbox:read_assigned'),
     validateParams(contactIdParamSchema),
     controller.getContactDetails,
   );
@@ -114,13 +117,13 @@ export function createContactsRouter(
   );
   router.get(
     '/:contactId/consent',
-    requirePermission('contacts:read'),
+    requireAnyPermission('contacts:browse', 'inbox:read_assigned'),
     validateParams(contactIdParamSchema),
     controller.listConsentHistory,
   );
   router.get(
     '/:contactId/suppression',
-    requirePermission('contacts:read'),
+    requireAnyPermission('contacts:browse', 'inbox:read_assigned'),
     validateParams(contactIdParamSchema),
     controller.checkSuppression,
   );

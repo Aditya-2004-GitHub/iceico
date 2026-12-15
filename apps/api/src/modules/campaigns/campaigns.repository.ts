@@ -7,6 +7,9 @@ import {
   CampaignType,
   ConsentStatus,
   type DatabaseService,
+  MediaProcessingStatus,
+  MediaScanStatus,
+  MediaType,
   type Prisma,
   TemplateStatus,
 } from '@whatsapp-saas/database';
@@ -210,6 +213,13 @@ export class CampaignsRepository {
       if (dto.templateId) {
         await this.validateTemplateForTenant(tx, tenantId, dto.templateId, false);
       }
+      if (dto.config && dto.config['headerMediaAssetId'] !== undefined) {
+        await this.validateHeaderMediaAssetForTenant(
+          tx,
+          tenantId,
+          dto.config['headerMediaAssetId'],
+        );
+      }
 
       const scheduledAt = dto.scheduledAt ? new Date(dto.scheduledAt) : null;
       if (scheduledAt && scheduledAt <= new Date()) {
@@ -369,6 +379,17 @@ export class CampaignsRepository {
         throw new ValidationError('scheduledAt must be a future timestamp');
       }
 
+      const nextConfigJson =
+        dto.config !== undefined ? (dto.config as Prisma.InputJsonValue) : existing.configJson;
+
+      if (dto.config !== undefined && dto.config['headerMediaAssetId'] !== undefined) {
+        await this.validateHeaderMediaAssetForTenant(
+          tx,
+          tenantId,
+          dto.config['headerMediaAssetId'],
+        );
+      }
+
       if (nextStatus === CampaignStatus.SCHEDULED) {
         if (!nextTemplateId) {
           throw new ValidationError('A templateId is required before scheduling a campaign');
@@ -379,6 +400,18 @@ export class CampaignsRepository {
           );
         }
         await this.validateTemplateForTenant(tx, tenantId, nextTemplateId, true);
+        const tpl = await tx.messageTemplate.findFirst({
+          where: { id: nextTemplateId, tenantId },
+          select: { componentsJson: true },
+        });
+        if (tpl) {
+          await this.validateTemplateCompatibilityForDispatch(
+            tx,
+            tenantId,
+            tpl.componentsJson,
+            nextConfigJson as Prisma.JsonValue,
+          );
+        }
       } else if (dto.templateId) {
         await this.validateTemplateForTenant(tx, tenantId, dto.templateId, false);
       }
@@ -1292,10 +1325,60 @@ export class CampaignsRepository {
     });
   }
 
-  private validateTemplateCompatibilityForDispatch(
+  private async validateHeaderMediaAssetForTenant(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    rawMediaAssetId: unknown,
+  ): Promise<string | null> {
+    if (rawMediaAssetId === undefined || rawMediaAssetId === null || rawMediaAssetId === '') {
+      return null;
+    }
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    if (typeof rawMediaAssetId !== 'string' || !uuidRegex.test(rawMediaAssetId)) {
+      throw new ValidationError('config.headerMediaAssetId must be a valid media asset UUID');
+    }
+
+    const asset = await tx.mediaAsset.findFirst({
+      where: { id: rawMediaAssetId, tenantId, deletedAt: null },
+      select: { id: true, mediaType: true, processingStatus: true, scanStatus: true },
+    });
+    if (!asset) {
+      throw new AppError(
+        422,
+        'UNPROCESSABLE_ENTITY',
+        'Header image media asset was not found for this tenant',
+      );
+    }
+    if (asset.mediaType !== MediaType.IMAGE) {
+      throw new AppError(
+        422,
+        'UNPROCESSABLE_ENTITY',
+        'Campaign header media asset must be an IMAGE',
+      );
+    }
+    if (asset.processingStatus !== MediaProcessingStatus.READY) {
+      throw new AppError(
+        422,
+        'UNPROCESSABLE_ENTITY',
+        'Header image media asset is not ready for dispatch',
+      );
+    }
+    if (asset.scanStatus === MediaScanStatus.INFECTED) {
+      throw new AppError(
+        422,
+        'UNPROCESSABLE_ENTITY',
+        'Header image media asset failed security scanning',
+      );
+    }
+    return asset.id;
+  }
+
+  private async validateTemplateCompatibilityForDispatch(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
     componentsJson: Prisma.JsonValue,
     configJson: Prisma.JsonValue,
-  ): void {
+  ): Promise<void> {
     const components = Array.isArray(componentsJson) ? componentsJson : [];
     const config = toRecord(configJson);
     const rawVars = config['templateVariables'];
@@ -1312,7 +1395,20 @@ export class CampaignsRepository {
 
       if (type === 'HEADER') {
         const format = typeof comp['format'] === 'string' ? comp['format'].toUpperCase() : 'TEXT';
-        if (format !== 'TEXT') {
+        if (format === 'IMAGE') {
+          const validAssetId = await this.validateHeaderMediaAssetForTenant(
+            tx,
+            tenantId,
+            config['headerMediaAssetId'],
+          );
+          if (!validAssetId) {
+            throw new AppError(
+              422,
+              'UNPROCESSABLE_ENTITY',
+              'A header image is required for templates with an IMAGE header',
+            );
+          }
+        } else if (format !== 'TEXT') {
           throw new AppError(
             422,
             'UNPROCESSABLE_ENTITY',
@@ -1424,7 +1520,9 @@ export class CampaignsRepository {
           'Only APPROVED WhatsApp templates can be dispatched',
         );
       }
-      this.validateTemplateCompatibilityForDispatch(
+      await this.validateTemplateCompatibilityForDispatch(
+        tx,
+        tenantId,
         existing.template.componentsJson,
         existing.configJson,
       );

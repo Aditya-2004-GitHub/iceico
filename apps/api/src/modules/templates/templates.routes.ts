@@ -4,7 +4,10 @@ import type { ApiEnv } from '../../config/env.js';
 import type { AppLogger } from '../../common/logger/logger.js';
 import { createRequireAuthMiddleware } from '../../common/middleware/auth.middleware.js';
 import { createRequireTenantMiddleware } from '../../common/middleware/tenant.middleware.js';
-import { requirePermission } from '../../common/middleware/rbac.middleware.js';
+import {
+  requireAnyPermission,
+  requirePermission,
+} from '../../common/middleware/rbac.middleware.js';
 import { requireCsrf } from '../../common/middleware/csrf.middleware.js';
 import { createApiRateLimiter } from '../../common/middleware/rate-limit.middleware.js';
 import { validateBody, validateQuery } from '../../common/middleware/validate.middleware.js';
@@ -47,7 +50,7 @@ export function createTemplatesRouter(
   );
   router.post(
     '/sync',
-    requirePermission('tenants:manage'),
+    requireAnyPermission('tenants:manage', 'templates:manage'),
     requireCsrf,
     syncLimiter,
     validateBody(syncTemplatesSchema),

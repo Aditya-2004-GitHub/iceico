@@ -36,24 +36,30 @@ export class ConversationsService {
     tenantId: string,
     currentUserId: string,
     query: ListConversationsQueryDto,
+    canReadAll = true,
   ) {
-    return this.repository.listConversations(tenantId, currentUserId, query);
+    return this.repository.listConversations(tenantId, currentUserId, query, canReadAll);
   }
 
   async listAssignableMembers(tenantId: string) {
     return this.repository.listAssignableMembers(tenantId);
   }
 
-  async getConversationById(tenantId: string, conversationId: string) {
-    return this.repository.getConversationById(tenantId, conversationId);
+  async getConversationById(
+    tenantId: string,
+    conversationId: string,
+    access?: { currentUserId: string; canReadAll: boolean },
+  ) {
+    return this.repository.getConversationById(tenantId, conversationId, access);
   }
 
   async listConversationMessages(
     tenantId: string,
     conversationId: string,
     query: ListConversationMessagesQueryDto,
+    access?: { currentUserId: string; canReadAll: boolean },
   ) {
-    return this.repository.listConversationMessages(tenantId, conversationId, query);
+    return this.repository.listConversationMessages(tenantId, conversationId, query, access);
   }
 
   async assignConversation(
@@ -80,6 +86,7 @@ export class ConversationsService {
     conversationId: string,
     status: ConversationStatusDto,
     ip?: string,
+    canReadAll = true,
   ) {
     const result = await this.repository.updateConversationStatus(
       tenantId,
@@ -87,13 +94,18 @@ export class ConversationsService {
       conversationId,
       status,
       ip,
+      canReadAll,
     );
     await this.publishSafely(tenantId, result.outboxEvents);
     return result.conversation;
   }
 
-  async markConversationRead(tenantId: string, conversationId: string) {
-    const result = await this.repository.markConversationRead(tenantId, conversationId);
+  async markConversationRead(
+    tenantId: string,
+    conversationId: string,
+    access?: { currentUserId: string; canReadAll: boolean },
+  ) {
+    const result = await this.repository.markConversationRead(tenantId, conversationId, access);
     await this.publishSafely(tenantId, result.outboxEvents);
     return result.conversation;
   }

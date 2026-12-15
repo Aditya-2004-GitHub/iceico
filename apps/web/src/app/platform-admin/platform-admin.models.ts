@@ -161,6 +161,23 @@ export interface ListTenantsQuery {
   sortOrder?: 'asc' | 'desc';
 }
 
+export interface CreateBusinessWorkspaceRequest {
+  businessName: string;
+  slug: string;
+  planCode: 'starter' | 'growth';
+  timezone: string;
+  ownerName: string;
+  ownerEmail: string;
+  reason: string;
+}
+
+export interface CreateBusinessWorkspaceResponse {
+  tenant: PlatformTenantSummary;
+  owner: TenantOwnerSummary;
+  existingUserReused: boolean;
+  passwordSetupRequired: boolean;
+}
+
 export interface ListMembershipsQuery {
   page?: number;
   pageSize?: number;

@@ -5,7 +5,10 @@ import type { ApiEnv } from '../../config/env.js';
 import type { AppLogger } from '../../common/logger/logger.js';
 import { createRequireAuthMiddleware } from '../../common/middleware/auth.middleware.js';
 import { createRequireTenantMiddleware } from '../../common/middleware/tenant.middleware.js';
-import { requirePermission } from '../../common/middleware/rbac.middleware.js';
+import {
+  requireAnyPermission,
+  requirePermission,
+} from '../../common/middleware/rbac.middleware.js';
 import { requireCsrf } from '../../common/middleware/csrf.middleware.js';
 import {
   validateBody,
@@ -22,6 +25,7 @@ import {
   contactMessagesParamSchema,
   listMessagesQuerySchema,
   messageIdParamSchema,
+  sendMediaMessageSchema,
   sendTemplateMessageSchema,
   sendTextMessageSchema,
 } from './messages.schema.js';
@@ -83,11 +87,21 @@ export function createMessagesRouter(
     validateBody(sendTemplateMessageSchema),
     controller.sendTemplate,
   );
+  router.post(
+    '/messages/media',
+    requireAuth,
+    requireTenant,
+    requirePermission('messages:send'),
+    requireCsrf,
+    tenantSendLimiter,
+    validateBody(sendMediaMessageSchema),
+    controller.sendMedia,
+  );
   router.get(
     '/messages',
     requireAuth,
     requireTenant,
-    requirePermission('contacts:read'),
+    requireAnyPermission('inbox:read_assigned', 'inbox:read_all', 'contacts:browse'),
     validateQuery(listMessagesQuerySchema),
     controller.listMessages,
   );
@@ -95,7 +109,7 @@ export function createMessagesRouter(
     '/messages/:messageId',
     requireAuth,
     requireTenant,
-    requirePermission('contacts:read'),
+    requireAnyPermission('inbox:read_assigned', 'inbox:read_all', 'contacts:browse'),
     validateParams(messageIdParamSchema),
     controller.getMessageDetails,
   );
@@ -103,7 +117,7 @@ export function createMessagesRouter(
     '/contacts/:contactId/messages',
     requireAuth,
     requireTenant,
-    requirePermission('contacts:read'),
+    requireAnyPermission('inbox:read_assigned', 'inbox:read_all', 'contacts:browse'),
     validateParams(contactMessagesParamSchema),
     validateQuery(listMessagesQuerySchema),
     controller.listContactMessages,

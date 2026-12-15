@@ -658,4 +658,116 @@ describe('Platform Admin & Tenant Management Integration', () => {
       .set('X-CSRF-Token', cookies['wa_csrf']!);
     expect(validLogout.status).toBe(200);
   });
+
+  it('creates an isolated business workspace with initial owner, subscription, and audit log, and rejects duplicate slugs', async () => {
+    const app = createApp({
+      env,
+      logger,
+      prisma: appDb.client,
+      db: appDb,
+      authAuditDb,
+      platformAdminDb,
+      mailAdapter: new NoopMailAdapter(),
+    });
+
+    const loginRes = await request(app)
+      .post('/api/v1/auth/login')
+      .set('Origin', 'http://localhost:4200')
+      .send({ email: platformAdminEmail, password });
+    expect(loginRes.status).toBe(200);
+    const cookies = extractCookies(loginRes.headers['set-cookie'] as unknown as string[]);
+
+    const uniqueSlug = `ucn-india-${suffix}`;
+    const ownerEmail = `ucn-owner-${suffix}@example.com`;
+    const createRes = await request(app)
+      .post('/api/v1/platform-admin/tenants')
+      .set('Cookie', toCookieHeader(cookies))
+      .set('X-CSRF-Token', cookies['wa_csrf']!)
+      .send({
+        businessName: 'UCN India',
+        slug: uniqueSlug,
+        planCode: 'starter',
+        timezone: 'Asia/Kolkata',
+        ownerName: 'UCN Owner',
+        ownerEmail,
+        reason: 'Onboarding new isolated client workspace',
+      });
+
+    expect(createRes.status).toBe(201);
+    const created = createRes.body.data;
+    createdTenantIds.push(created.tenant.id);
+    createdUserIds.push(created.owner.userId);
+
+    expect(created.tenant.name).toBe('UCN India');
+    expect(created.tenant.slug).toBe(uniqueSlug);
+    expect(created.tenant.status).toBe('ACTIVE');
+    expect(created.tenant.plan.code).toBe('starter');
+    expect(created.owner.email).toBe(ownerEmail);
+    expect(created.passwordSetupRequired).toBe(true);
+    expect(created.passwordSetupToken).toBeUndefined();
+
+    const [sub, membership, auditLogs] = await Promise.all([
+      adminDb.client.subscription.findFirst({ where: { tenantId: created.tenant.id } }),
+      adminDb.client.tenantMembership.findFirst({
+        where: { tenantId: created.tenant.id, userId: created.owner.userId },
+      }),
+      adminDb.client.auditLog.findMany({
+        where: {
+          tenantId: created.tenant.id,
+          action: 'platform_admin.tenant.created',
+        },
+      }),
+    ]);
+
+    expect(sub).toBeTruthy();
+    expect(membership?.status).toBe(MembershipStatus.ACTIVE);
+    expect(auditLogs).toHaveLength(1);
+
+    const duplicateRes = await request(app)
+      .post('/api/v1/platform-admin/tenants')
+      .set('Cookie', toCookieHeader(cookies))
+      .set('X-CSRF-Token', cookies['wa_csrf']!)
+      .send({
+        businessName: 'UCN India Duplicate',
+        slug: uniqueSlug,
+        planCode: 'starter',
+        timezone: 'Asia/Kolkata',
+        ownerName: 'UCN Owner Two',
+        ownerEmail: `ucn-owner-2-${suffix}@example.com`,
+        reason: 'Testing duplicate slug rejection',
+      });
+
+    expect(duplicateRes.status).toBe(409);
+
+    const deleteRes = await request(app)
+      .delete(`/api/v1/platform-admin/tenants/${created.tenant.id}`)
+      .set('Cookie', toCookieHeader(cookies))
+      .set('X-CSRF-Token', cookies['wa_csrf']!)
+      .send({ reason: 'Deleting temporary workspace after verification' });
+
+    expect(deleteRes.status).toBe(200);
+    expect(deleteRes.body.data).toEqual({
+      deleted: true,
+      tenantId: created.tenant.id,
+      businessName: 'UCN India',
+      slug: uniqueSlug,
+    });
+
+    const [deletedTenantRow, deleteAuditLogs] = await Promise.all([
+      adminDb.client.tenant.findUnique({ where: { id: created.tenant.id } }),
+      adminDb.client.auditLog.findMany({
+        where: {
+          resourceType: 'tenant',
+          resourceId: created.tenant.id,
+          action: 'platform_admin.tenant.deleted',
+        },
+      }),
+    ]);
+
+    expect(deletedTenantRow).toBeNull();
+    expect(deleteAuditLogs).toHaveLength(1);
+    await adminDb.client.auditLog.deleteMany({
+      where: { resourceType: 'tenant', resourceId: created.tenant.id },
+    });
+  });
 });
