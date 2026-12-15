@@ -1,4 +1,4 @@
-import { createReadStream } from 'node:fs';
+import { createReadStream, type ReadStream } from 'node:fs';
 import type { Readable } from 'node:stream';
 import {
   MediaOrigin,
@@ -97,6 +97,32 @@ export type MediaContentResult =
       contentRange?: string;
     };
 
+function closeReadStreamSafely(stream: ReadStream): Promise<void> {
+  // Prevent unhandled 'error' events if an in-flight fs.open/read rejects during teardown
+  stream.on('error', () => {});
+
+  if (stream.closed) {
+    return Promise.resolve();
+  }
+
+  return new Promise<void>((resolve) => {
+    const onClose = () => {
+      stream.off('close', onClose);
+      resolve();
+    };
+    stream.once('close', onClose);
+
+    if (!stream.destroyed) {
+      stream.destroy();
+    }
+
+    if (stream.closed) {
+      stream.off('close', onClose);
+      resolve();
+    }
+  });
+}
+
 function isStorageNotFoundError(error: unknown): boolean {
   const err = error as { name?: string; $metadata?: { httpStatusCode?: number } };
   return (
@@ -146,7 +172,6 @@ export class MediaService {
           contentLength: validated.fileSize,
         });
       } catch (err) {
-        fileStream.destroy();
         this.logger?.error(
           {
             tenantId: params.tenantId,
@@ -156,6 +181,8 @@ export class MediaService {
           'Failed to upload media object to storage',
         );
         throw new AppError(503, 'MEDIA_STORAGE_UNAVAILABLE', 'Unable to store media file');
+      } finally {
+        await closeReadStreamSafely(fileStream);
       }
 
       const scanStatus = this.env.MEDIA_MALWARE_SCAN_ENABLED
